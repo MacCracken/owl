@@ -163,7 +163,7 @@ jobs:
 
           # FINDING-004 regression guard: waitpid status buffer must
           # be sized at 8 bytes, never 1.
-          scan "waitpid 1-byte buffer" 'status_buf\[1\]|stbuf\[1\]'
+          scan "waitpid 1-byte buffer" 'status_buf\[1\]\|stbuf\[1\]'
 
           # Arbitrary system calls — flag sys_system and raw
           # execve/fork numbers for manual review.

@@ -6,6 +6,169 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 _No unreleased changes._
 
+## [1.6.2] - 2026-12-25
+
+**cyrius 6.7.24, and the ten things owl had filed upstream.** All ten are
+fixed in the releases taken here. `--diff` now gives a reason for a file it
+cannot compare (one gap is left, under Fixed), a hostile or locked repository
+no longer exhausts memory or hangs owl, and highlighting many files no longer
+takes a token stream for each. Files whose extension is in capitals are
+coloured again. No flag, config key or exit code is new.
+
+| Pin | 1.6.1 | 1.6.2 |
+|-----|-------|-------|
+| cyrius | 6.7.18 | 6.7.24 |
+| vyakarana | 2.10.0 | 2.10.2 |
+| sit | 1.13.0 | 1.13.5 |
+| cmdit | 1.5.0 | 1.5.3 |
+
+"Before" below is 1.6.1, unless it says otherwise.
+
+### Security
+
+- **A small repository could exhaust owl's memory (INFO-004).** To find one
+  file in HEAD, sit listed all of HEAD, and a tree that repeats one subtree
+  costs almost nothing to store. Seven objects, 1.4 KB in all, made `--diff`
+  of a two-line file take 4.3 GB, and the gutter does the same work at a
+  terminal. sit 1.13.2 reads one tree per path component: 2.5 MB now.
+- **A locked store could hang owl (INFO-005).** The lock on `.sit/` needs only
+  read access, so any user who could read a shared repository could hold it
+  and owl would wait without end, with nothing drawn. owl now waits one
+  second for the first file and not at all for the rest of the run. It then
+  shows the file without markers.
+- **The version in HEAD is held to the same limits as the file,** 8 MiB and
+  512 Ki lines. sit bounded its bytes at 16 MiB and nothing bounded its lines,
+  which are what a diff's memory goes by.
+
+### Fixed
+
+- **No answer was shown as an answer (INFO-006).** For a file that sit could not
+  compare, `--diff` showed lines as changed that might not be, or printed
+  nothing. The gutter shows no markers for the cases below, and `--diff` now
+  prints one line on stderr, `owl: <reason> - no diff`:
+  - version in HEAD too large to diff;
+  - object missing from the repository;
+  - damaged object in the repository;
+  - too many changes to diff;
+  - .gitattributes filter, ident or encoding (sit does not run a filter that
+    a repository names);
+  - repository locked by another process;
+  - repository cannot be read: its HEAD does not open;
+  - .git, .sit or HEAD is a symlink, which 1.6.1 followed (see Changed);
+  - file cannot be compared, for anything else, such as a FIFO in a work tree.
+
+  The exit code is 0, as for the reasons `--diff` gave before. **One gap is
+  left, in sit:** when it cannot tell which commit HEAD is, it takes the
+  repository for one without commits, and every line is still shown as new,
+  with no reason. git's reftable format has that effect, and so does a branch
+  ref or a `packed-refs` that is damaged or unreadable.
+- **A CRLF working copy of a file that `.gitattributes` stores with LF is
+  clean,** as it is to git (INFO-007). Every line was marked as changed. sit
+  reads `.gitattributes`, not `core.autocrlf`.
+- **An extension in capitals routes again.** `README.MD`, `A.PY` and `MAIN.C`
+  had their language through 1.5.3 and lost it in 1.6.0, when routing moved to
+  vyakarana, where extensions are case-sensitive. When a path has no route,
+  owl asks once more with its extension in lower case. An extension that means
+  something in capitals (`.S`) is found first.
+- **owl runs without `/proc` (INFO-010).** The arguments come from the stack
+  the kernel filled (cyrius 6.7.21), not from `/proc/self/cmdline`. In a
+  chroot without `/proc`, owl exited 2 with "cannot read the command line";
+  it now shows the file. With no file descriptor left, it named the command
+  line and exited 2; it now says "Too many open files" for each file and
+  exits 4, and `--version` works.
+
+### Changed
+
+- **Token colours change in 45 of the 49 grammars,** and in the other four
+  (go, graphql, json and toml) for a file with a byte order mark, a form feed
+  or a vertical tab. vyakarana 2.10.2 is an audit release, and its changelog
+  lists every change. The one that shows most: an apostrophe or a stray quote
+  in text (`it's`, `5" disk`) no longer opens a string that swallows what
+  follows, in html, xml, yaml, ini, markdown and their relatives. Only the
+  colours and the tokens in `--format=ndjson` move, not the text.
+  [`docs/grammar-coverage.md`](docs/grammar-coverage.md) is rewritten from the
+  new grammars' own notes.
+- **More files are recognised:** `.bashrc`, `.bash_profile`, `.zshrc`,
+  `.profile` and `.zprofile` (shell); `.mts` and `.cts` (typescript); `.pyi`
+  and `.pyw` (python); `.zon` (zig); `.rake`, `.gemspec`, `.podspec`,
+  `Rakefile`, `Gemfile`, `Podfile` and `Vagrantfile` (ruby); and more `env`
+  shebang lines, such as `#!/usr/bin/env -S DEBUG=1 python3`.
+- **A repository whose `.git`, `.sit` or HEAD is a symlink gives no markers.**
+  sit 1.13.1 refuses one, because it can be another repository's store. It
+  still takes a relative link that stays in its directory in one step, and a
+  HEAD linked to a ref name, as old gits made them. Android `repo` checkouts
+  link `.git` out of the directory, so they lose the gutter. `--diff` says
+  ".git, .sit or HEAD is a symlink".
+- **owl's routing supplement is gone.** vyakarana 2.10.1 has the 13 routes it
+  carried, so owl keeps no language routes of its own but the opening sniff.
+
+### Performance
+
+Release builds (`CYRIUS_DCE=1`) on one busy machine, best of several runs.
+The file is `src/main.cyr`, 104 KB, given to one run as often as the row says:
+
+| | 1.6.1 | 1.6.2 |
+|---|---:|---:|
+| highlighted 60 times, no gutter: peak RSS | 49.0 MB | 3.2 MB |
+| `--format=ndjson`, 60 times: peak RSS | 55.4 MB | 1.8 MB |
+| `--format=ndjson`, 60 times: CPU time | 3,031 ms | 999 ms |
+| highlighted 20 times, no gutter: CPU time | 942 ms | 298 ms |
+| `--diff` of a file at both limits (8 MiB, 512 Ki lines): CPU time | 699 ms | 429 ms |
+| the same `--diff`: peak RSS | 117 MB | 101 MB |
+| address space that 300 views of a 72 KB file need | 297 MB | 50 MB |
+
+The time comes from the new compiler and dependencies: owl's own changes make
+no difference to it that this machine can show. The memory is theirs and
+owl's: each highlighted file took a token stream of its own, and nothing gives
+a stream back (INFO-009). vyakarana 2.10.1 can reset one, and owl now keeps a
+single stream for the whole run. Without that change the first row reads
+10.7 MB.
+
+### Build
+
+- **The release binary is less than half the size:** 646,368 bytes
+  (`CYRIUS_DCE=1`), 1,480,296 before; for agnos 645,976, 1,473,424 before.
+  The plain build went from 3,483,240 to 2,268,176. The toolchain and the
+  deps are nearly all of it: owl's own source changes add 432 bytes.
+- The link warns about three undefined functions, not four.
+  `commit_tree_hex` is in sit's read bundle again (INFO-008).
+- `mmap` left `[deps] stdlib` (16 entries). The modules that need it include
+  it themselves.
+- `src/fetch.cyr`, the URL support that is not in the build, passed a host
+  name where sandhi takes an address. That, not sandhi, is why every
+  connection timed out, the first reason given in 1.4.7 for leaving it out.
+  It resolves the name now, and reads `http://` from a loopback server. The
+  other two reasons stand, and so `owl https://…` is still not a feature.
+
+### Tests
+
+- New smoke gates: the first extension of every bundled grammar in capitals
+  (AArch64 assembly shares `.s`, and dockerfile has none), 300 files under a
+  64 MB cap, languages alternating on one stream, each reason listed under
+  Fixed, a clean CRLF copy, the repeated subtree, a held lock, and a run
+  without `/proc`. They fail against 1.6.1, but for the cases it already had
+  right: alternating languages, a working copy over the byte or the line limit,
+  a `.git` linked inside its directory, `.S`, and four names that capitals must
+  not change (an unknown extension, a 200-letter one, `MAKEFILE` and
+  `Dockerfile.PY`).
+- The FINDING-038 gate expects what cyrius 6.7.21 made possible: exit 4 and
+  "Too many open files", where it was exit 2.
+- CI's scan for a one-byte `waitpid` buffer (FINDING-004) could never match:
+  its pattern used `|` where grep wants `\|`. It matches now, and the source is
+  clean.
+- The test programs end in `SYS_EXIT`, not the literal 60, which is another
+  call on agnos.
+
+### Documentation
+
+- The README now names the license, GPL-3.0-only, where it said "to be
+  chosen". It no longer describes a configuration owl never had (an
+  `OWL_THEME` variable, a `high-contrast` theme, a TOML file with sections),
+  and says that a binary file is shown as hex.
+- The design spec, `CONTRIBUTING.md` and the audit follow the code: the config
+  file's place and form, the order of routing, the toolchain to install, and
+  the seven upstream findings that are now closed.
+
 ## [1.6.1] - 2026-11-06
 
 **The mouse wheel scrolls a paged file.** Through 1.6.0 it did nothing:

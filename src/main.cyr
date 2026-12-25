@@ -13,7 +13,7 @@ include "src/config.cyr"
 
 # Keep OWL_VERSION in sync with the VERSION file.
 # A M8 CI check will enforce equality; for now, manual.
-var OWL_VERSION = "owl 1.6.1";
+var OWL_VERSION = "owl 1.6.2";
 
 var BUFSIZE = 65536;
 
@@ -1160,37 +1160,19 @@ fn render_chunk(buf, n) {
 # ── Highlighted render (M3b) ───────────────────────────────────────────
 #
 # Called when language is detected, vyakarana has a grammar for it, and
-# color output is live. `buf` is the full file contents; `n` is the
-# byte length (load-bearing for the streaming feed call — vyakarana
-# 2.x doesn't strlen internally any more, the explicit length is
-# what bounds tokenization). Returns 0 on success, -1 if tokenization
-# returned no tokenbuf (caller falls back to plain passthrough on the
-# same buffer).
-#
-# Vyakarana 2.0.0 (ADR 0017) replaced the one-shot `tokenize_source`
-# with the push-based streaming primitive. owl's slurp callers in
-# `render_fd` / `render_path` drive the stream lifecycle themselves
-# (1.3.6 lift) so per-chunk feed during the read loop keeps
-# vyakarana's scanner state bounded by the live in-progress span
-# (vyakarana 2.0.1's rolling buffer) rather than total input. This
-# wrapper is the simple one-shot variant kept for any caller that
-# wants to tokenize a buffer it already has in memory; it just
-# new/feed/finish/free's the stream and forwards to
-# `_render_highlighted_with_tb`.
+# color output is live. `buf` is the full file contents and `n` its byte
+# length. Returns 0 on success, -1 when there is no tokenbuf (caller falls
+# back to plain passthrough on the same buffer).
 #
 # Layering: drives the loop byte-by-byte so the line-number gutter, tab
 # expansion, and -A non-printable glyphs all still work — M3b adds
 # color on top of M2/M5 behaviors, it doesn't replace them. ANSI reset
 # is emitted before newlines so line endings don't bleed color into
 # the next gutter.
-# Render `buf` (n bytes) with token coloring driven by `tb` (a tokenbuf
-# already populated by the caller's stream lifecycle). Caller owns
-# the stream + tokenbuf; this fn only reads `tb`. Both highlight
-# slurp paths in `render_fd` and `render_path` drive the streaming
-# tokenizer themselves so they can feed each `file_read` chunk
-# incrementally (1.3.6 HIGHLIGHT_MAX lift) — see those call sites
-# for the new/feed*/finish/free dance, then this helper for the
-# render loop.
+# Render `buf` (n bytes) with token coloring driven by `tb`, a tokenbuf the
+# caller has filled; this fn only reads it. `render_fd` and `render_path`
+# take the shared stream (`_hl_stream_for`), feed it each `file_read` chunk
+# (`_hl_slurp`) and finish it into the shared tokenbuf.
 fn _render_highlighted_with_tb(buf, n, tb) {
     return _render_hl_range(buf, 0, n, tb);
 }
@@ -1368,19 +1350,32 @@ var g_loop_buf    = 0;    # BUFSIZE: render_fd_loop, _follow_loop, _hex_dump_fd
 var g_first_buf   = 0;    # BUFSIZE: render_path's first chunk
 var g_hl_buf      = 0;    # HIGHLIGHT_MAX + 1: the slurp buffer
 var g_hl_tb       = 0;    # the tokenbuf
+var g_hl_stream   = 0;    # vyakarana's token stream
 var g_hl_overflow = 0;    # set by _hl_slurp
 
 fn _buf_loop()  { if (g_loop_buf == 0)  { g_loop_buf  = alloc(BUFSIZE); } return g_loop_buf; }
 fn _buf_first() { if (g_first_buf == 0) { g_first_buf = alloc(BUFSIZE); } return g_first_buf; }
 fn _buf_hl()    { if (g_hl_buf == 0)    { g_hl_buf    = alloc(HIGHLIGHT_MAX + 1); } return g_hl_buf; }
 
-# The tokenbuf, emptied for reuse. `_tokenbuf_reset` is vyakarana-private
-# (owl's last private use since 1.6.0 dropped `_grammars_bootstrapped`); a
-# rename upstream fails the build loudly rather than silently.
+# The tokenbuf, emptied for reuse.
 fn _hl_tokenbuf() {
     if (g_hl_tb == 0) { g_hl_tb = tokenbuf_new(); return g_hl_tb; }
-    _tokenbuf_reset(g_hl_tb);
+    tokenbuf_reset(g_hl_tb);
     return g_hl_tb;
+}
+
+# The token stream, ready for a new input in `lang`, or 0 when there is no
+# such grammar or no memory. One stream serves every file: vyakarana gives a
+# stream's buffers back to nobody, so through 1.6.1 a new stream per file kept
+# about 18 times each file's size (INFO-009). The reset works from any state,
+# so an input dropped half way (a read error, over the cap) needs no cleanup.
+fn _hl_stream_for(lang) {
+    if (g_hl_stream != 0) {
+        if (tokenize_stream_reset(g_hl_stream, lang) == 1) { return g_hl_stream; }
+        return 0;
+    }
+    g_hl_stream = tokenize_stream_new(lang);
+    return g_hl_stream;
 }
 
 # Slurp fd into the shared highlight buffer, feeding each chunk to stream
@@ -1507,15 +1502,12 @@ fn render_fd(fd, path_for_header) {
     # Slurp up to HIGHLIGHT_MAX, feeding each chunk to vyakarana's
     # streaming tokenizer as it arrives (1.3.6 lift). Stdin can be
     # unbounded so we cap and fall back to streaming on overflow.
-    # The stream lifecycle (new/feed*/finish/free) is driven here
-    # so per-chunk feed keeps vyakarana's scanner state bounded by
-    # the live span (vyakarana 2.0.1's rolling buffer) instead of
-    # total input; `_render_highlighted_with_tb` then walks the
-    # populated tokenbuf for the byte-by-byte render.
+    # `_render_highlighted_with_tb` then walks the filled tokenbuf for the
+    # byte-by-byte render.
     # One extra byte for a defensive trailing \0 (cstr-shape buffer
     # for any consumer that touches it; not load-bearing for the
     # streaming feed, which takes explicit length).
-    var s = tokenize_stream_new(lang);
+    var s = _hl_stream_for(lang);
     if (s == 0) {
         # Grammar dropped between the has_grammar probe and now (or
         # the stream ctor failed for another reason). Fall back to
@@ -1523,20 +1515,18 @@ fn render_fd(fd, path_for_header) {
         return render_fd_loop(fd);
     }
     var total = _hl_slurp(fd, s, 0, 0);
-    if (total == (0 - 1)) { tokenize_stream_free(s); return 0 - 1; }
-    if (total == (0 - 2)) { tokenize_stream_free(s); return render_fd_loop(fd); }   # FINDING-011
+    if (total == (0 - 1)) { return 0 - 1; }
+    if (total == (0 - 2)) { return render_fd_loop(fd); }   # FINDING-011
     var big = g_hl_buf;
 
     if (g_hl_overflow == 0) {
         store8(big + total, 0);
         var tb = _hl_tokenbuf();
         tokenize_stream_finish(s, tb);
-        tokenize_stream_free(s);
         var hrc = _render_highlighted_with_tb(big, total, tb);
         if (hrc != 0) { render_chunk(big, total); }
         return 0;
     }
-    tokenize_stream_free(s);
 
     # Too large: say so, then render what was read and the rest plainly.
     _too_large_notice(path_for_header, ": input");
@@ -1722,25 +1712,22 @@ fn _render_ndjson(fd, path, lang, first_buf, first_n) {
         report_error(path, "no grammar for this file (--format=ndjson needs one; try --language=<name>)");
         return 0 - 1;
     }
-    var s = tokenize_stream_new(lang);
+    var s = _hl_stream_for(lang);
     if (s == 0) {
         report_error(path, "tokenizer unavailable");
         return 0 - 1;
     }
     # A regular file larger than the cap is refused before tokenizing it.
     if (_fd_size(fd) > HIGHLIGHT_MAX) {
-        tokenize_stream_free(s);
         report_error(path, "input too large for --format=ndjson");
         return 0 - 1;
     }
     var total = _hl_slurp(fd, s, first_buf, first_n);
     if (total == (0 - 2)) {
-        tokenize_stream_free(s);
         report_error(path, "out of memory");
         return 0 - 1;
     }
     if (total == (0 - 1)) {
-        tokenize_stream_free(s);
         report_error(path, "read error");
         return 0 - 1;
     }
@@ -1749,7 +1736,6 @@ fn _render_ndjson(fd, path, lang, first_buf, first_n) {
     # well-formed is worse for a consumer than no stream at all. That now
     # includes a feed the stream refused (FINDING-018).
     if (g_hl_overflow == 1) {
-        tokenize_stream_free(s);
         report_error(path, "input too large for --format=ndjson");
         return 0 - 1;
     }
@@ -1757,7 +1743,6 @@ fn _render_ndjson(fd, path, lang, first_buf, first_n) {
     store8(big + total, 0);
     var tb = _hl_tokenbuf();
     tokenize_stream_finish(s, tb);
-    tokenize_stream_free(s);
     return _emit_ndjson(big, total, tb);
 }
 
@@ -1925,7 +1910,7 @@ fn render_path(path) {
         # the first_n bytes read for binary detection go first, so the
         # stream sees the file in order. `_render_highlighted_with_tb` then
         # walks the populated tokenbuf for the byte-by-byte render.
-        var s = tokenize_stream_new(lang);
+        var s = _hl_stream_for(lang);
         if (s == 0) {
             # Grammar dropped between has_grammar probe and now: render the
             # prefix and drain the rest plainly.
@@ -1937,7 +1922,6 @@ fn render_path(path) {
         }
         var total = _hl_slurp(fd, s, first_buf, first_n);
         if (total == (0 - 1)) {
-            tokenize_stream_free(s);
             file_close(fd);
             report_error(path, "read error");
             return 0 - 1;
@@ -1945,7 +1929,6 @@ fn render_path(path) {
         if (total == (0 - 2)) {
             # FINDING-011 — no buffer: stream plainly rather than write
             # through a null pointer.
-            tokenize_stream_free(s);
             render_chunk(first_buf, first_n);
             var rcn = render_fd_loop(fd);
             file_close(fd);
@@ -1958,7 +1941,6 @@ fn render_path(path) {
             store8(big + total, 0);
             var tb = _hl_tokenbuf();
             tokenize_stream_finish(s, tb);
-            tokenize_stream_free(s);
             var hrc = _render_highlighted_with_tb(big, total, tb);
             file_close(fd);
             if (hrc != 0) {
@@ -1968,7 +1950,6 @@ fn render_path(path) {
             }
             return 0;
         }
-        tokenize_stream_free(s);
 
         # Too large after all (it grew, or the size was not knowable): say
         # why colour is missing, then render what was read and the rest
@@ -2015,15 +1996,14 @@ fn print_version() {
     println(OWL_VERSION);
     if (g_flag_verbose == 1) {
         # Kept in sync with cyrius.cyml [deps.*].tag and [package].cyrius
-        # (smoke compares them). Useful for bug reports — "owl 1.6.0
-        # vyakarana 2.10.0 sit 1.13.0 cmdit 1.5.0 cyrius 6.7.18
-        # linux-x86_64" pins the exact toolchain + dep versions a user is
-        # running against. sit (1.4.0) backs the VCS change-marker gutter;
-        # cmdit (1.6.0) parses the command line.
-        println("vyakarana 2.10.0");
-        println("sit 1.13.0");
-        println("cmdit 1.5.0");
-        println("cyrius 6.7.18");
+        # (smoke compares them). Useful for bug reports: it names the exact
+        # toolchain and dep versions a user is running against. sit (since
+        # 1.4.0) backs the VCS change-marker gutter; cmdit (since 1.6.0)
+        # parses the command line.
+        println("vyakarana 2.10.2");
+        println("sit 1.13.5");
+        println("cmdit 1.5.3");
+        println("cyrius 6.7.24");
         # The build's own target. Through 1.5.3 this was a literal
         # "linux-x86_64", which agnos and aarch64 builds printed too.
         var os = "linux";
@@ -2369,10 +2349,8 @@ fn should_page() {
 # with two bad values the first reported is the first in that order.
 #
 # Not yet: shell completions. cmdit_completions writes them from this flag
-# table, but for a tool without subcommands its 1.5.0 scripts complete the
-# (empty) subcommand list in the first argument's place, so `owl <TAB>`
-# offered nothing — worse than the shell's own file completion. Filed
-# upstream: cmdit/docs/development/issues/2026-10-31-cmdit-completions-verbless-tools.md.
+# table, and since cmdit 1.5.1 its scripts fit a tool without subcommands.
+# What is left is owl's own flag for them (docs/development/roadmap.md).
 
 # Flag indices from cmdit registration (_cli_register).
 var F_NUMBER = 0;
@@ -2615,9 +2593,11 @@ fn _cli_apply(h) {
 
 fn main() {
     alloc_init();
-    # The stdlib reads argv from /proc/self/cmdline. Without /proc (a
-    # chroot, a container, fd exhaustion) every argument was silently
-    # dropped and owl read stdin instead (audit 2026-10-31 FINDING-038).
+    # A command line that cannot be read is an error, not "no arguments":
+    # through 1.5.2 owl dropped every argument then and read stdin (audit
+    # 2026-10-31 FINDING-038). Through 1.6.1 that happened wherever
+    # /proc/self/cmdline could not be opened. From cyrius 6.7.21 the stdlib
+    # reads argv from the initial stack, and only running out of memory is left.
     if (args_init() < 0) {
         eprint("owl: cannot read the command line\n", 34);
         return EXIT_USAGE;
@@ -2713,12 +2693,9 @@ fn main() {
     return exit_code;
 }
 
-# Entry: a BARE top-level call (NOT a module-scope `var r = main()`). On agnos a
-# module-scope `var r = main()` runs main during gvar-init — BEFORE cycc emits the
-# init-rsp capture (placed after gvar-inits as of cyrius 6.1.14) — so argc()/argv()
-# read 0/null and `owl FILE` saw no positional, printing its help. A bare statement
-# runs in PARSE_PROG, after the capture, so args resolve. SYS_EXIT is 0 on agnos /
-# 60 on Linux (per-target), so this form is correct on host AND agnos.
+# Entry: a bare top-level call, not a module-scope `var r = main()`. Before
+# cyrius 6.1.32 that form ran main on agnos before argv was captured, and
+# `owl FILE` printed its help. SYS_EXIT is 0 on agnos and 60 on Linux.
 fn _owl_entry(): i64 {
     var r = main();
     out_flush();

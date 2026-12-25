@@ -18,17 +18,17 @@
 #      the bundled grammars (extensions, filenames such as `Dockerfile` /
 #      `GNUmakefile`, shebangs incl. CRLF and tab forms) plus content votes:
 #      `.s` picks x86-64 or AArch64, `.asm` picks NASM or GNU as. It needs no
-#      grammar loaded, so routing stays cheap;
-#   4. owl's supplement — the routes owl 1.5.3 had and vyakarana 2.10.0 does
-#      not (`_owl_supplement`). Each is an upstream gap
-#      (vyakarana/docs/development/issues/2026-10-31-vyakarana-missing-routes.md); the
-#      table shrinks as vyakarana gains them and goes when it is empty;
-#   5. owl's own opening sniff (1.1.4): JSON / YAML / TOML / markdown.
+#      grammar loaded, so routing stays cheap. Its extensions are
+#      case-sensitive; owl asks again with the extension in lower case when
+#      the path has no route as written (`README.MD`, 1.6.2);
+#   4. owl's own opening sniff (1.1.4): JSON / YAML / TOML / markdown.
 #
 # Through 1.5.3 owl routed through three hand-kept tables of its own. A
 # grammar bundled but missing from them was unreachable (markdown, until
 # 1.5.2), `.asm` could not get vyakarana's NASM / GNU-as vote, and every
-# vyakarana grammar drop meant editing them in lockstep.
+# vyakarana grammar drop meant editing them in lockstep. 1.6.0 and 1.6.1 kept
+# a supplement for the 13 routes vyakarana 2.10.0 lacked; 2.10.1 has them.
+# Those tables folded case, and 1.6.0 lost that for every other extension.
 #
 # Usage from main.cyr:
 #   _owl_detect(path, first_buf, first_n) → "rust" | … | "plain"
@@ -190,113 +190,34 @@ fn _user_ext_lookup(path) {
     return 0;
 }
 
-# ── owl's supplement (1.6.0) ───────────────────────────────────────────
-# Routes owl 1.5.3's own tables had that vyakarana 2.10.0's do not. Keeping
-# them means moving to vyakarana's routes regresses no file. Filed upstream
-# (vyakarana/docs/development/issues/2026-10-31-vyakarana-missing-routes.md); delete
-# each row when vyakarana routes it, and the table when it is empty.
-
-# Interpreter word → language. A word matches when it starts with the entry
-# and the rest is digits or dots (`ocaml4.14`), as vyakarana's prefix match
-# allows `python3`.
-fn _supp_interp_lang(w, wl) {
-    if (_supp_word_is(w, wl, "deno") == 1)        { return "javascript"; }
-    if (_supp_word_is(w, wl, "rust-script") == 1) { return "rust"; }
-    if (_supp_word_is(w, wl, "swift") == 1)       { return "swift"; }
-    if (_supp_word_is(w, wl, "elixir") == 1)      { return "elixir"; }
-    if (_supp_word_is(w, wl, "ocamlrun") == 1)    { return "ocaml"; }
-    if (_supp_word_is(w, wl, "ocaml") == 1)       { return "ocaml"; }
-    return 0;
-}
-
-fn _supp_word_is(w, wl, name) {
-    var nl = strlen(name);
-    if (wl < nl) { return 0; }
-    if (memeq(w, name, nl) == 0) { return 0; }
-    var i = nl;
-    while (i < wl) {
-        var c = load8(w + i);
-        var ok = 0;
-        if (c == 46) { ok = 1; }
-        if (c >= 48) { if (c <= 57) { ok = 1; } }
-        if (ok == 0) { return 0; }
-        i = i + 1;
-    }
-    return 1;
-}
-
-# 1 when byte c separates shebang words (space or tab, as the kernel's
-# parser treats them).
-fn _supp_is_sep(c) {
-    if (c == 32) { return 1; }
-    if (c == 9) { return 1; }
-    return 0;
-}
-
-# The language a `#!` line's interpreter names, or 0. The interpreter is the
-# basename of the first word; for `env` it is the first later word that is
-# not an option (`env -S deno run`). The line ends at LF, CR or byte 256.
-fn _supp_shebang(buf, n) {
-    if (n < 3) { return 0; }
-    if (load8(buf) != 35) { return 0; }
-    if (load8(buf + 1) != 33) { return 0; }
-    var end = n;
-    if (end > 256) { end = 256; }
-    var i = 2;
-    var stop = 0;
-    while (stop == 0) {
-        if (i >= end) { stop = 1; continue; }
-        var c = load8(buf + i);
-        if (c == 10) { stop = 1; continue; }
-        if (c == 13) { stop = 1; continue; }
-        i = i + 1;
-    }
-    end = i;
-    var pos = 2;
-    var first = 1;
-    while (pos < end) {
-        while (pos < end) {
-            if (_supp_is_sep(load8(buf + pos)) == 0) { break; }
-            pos = pos + 1;
-        }
-        if (pos >= end) { return 0; }
-        var ws = pos;
-        while (pos < end) {
-            if (_supp_is_sep(load8(buf + pos)) == 1) { break; }
-            pos = pos + 1;
-        }
-        # basename: the word after its last '/'
-        var bs = ws;
-        var k = ws;
-        while (k < pos) {
-            if (load8(buf + k) == 47) { bs = k + 1; }
-            k = k + 1;
-        }
-        var bl = pos - bs;
-        var skip = 0;
-        if (first == 1) {
-            if (bl == 3) { if (memeq(buf + bs, "env", 3) == 1) { skip = 1; } }
-        } else {
-            if (load8(buf + ws) == 45) { skip = 1; }   # an env option
-        }
-        if (skip == 0) { return _supp_interp_lang(buf + bs, bl); }
-        first = 0;
-    }
-    return 0;
-}
-
-# The supplement's language for `path` / its first `n` bytes, or 0.
-fn _owl_supplement(path, buf, n) {
-    if (path != 0) {
-        if (_path_ends_with_lower(path, ".tcyr") == 1) { return "cyrius"; }
-        if (_path_ends_with_lower(path, ".bcyr") == 1) { return "cyrius"; }
-        if (_path_ends_with_lower(path, ".fcyr") == 1) { return "cyrius"; }
-    }
-    if (buf != 0) { return _supp_shebang(buf, n); }
-    return 0;
-}
-
 # ── Routing ────────────────────────────────────────────────────────────
+
+# Longest extension looked at in lower case, dot included.
+var LOWER_EXT_MAX = 32;
+
+# "x" and the last extension of `path` in lower case, NUL-terminated, into
+# `out` (LOWER_EXT_MAX + 2 bytes): "x.md" for `docs/README.MD`. Returns 1, or
+# 0 when there is nothing to ask again: no extension, no capital letter in
+# it, or one longer than any grammar declares.
+fn _lang_lower_ext(path, out) {
+    var n = strlen(path);
+    var d = n - 1;
+    while (d >= 0 && load8(path + d) != 46 && load8(path + d) != 47) { d = d - 1; }
+    if (d < 0) { return 0; }
+    if (load8(path + d) != 46) { return 0; }
+    if (n - d > LOWER_EXT_MAX) { return 0; }
+    var capital = 0;
+    store8(out, 120);
+    var i = d;
+    while (i < n) {
+        var c = load8(path + i);
+        if (c >= 65 && c <= 90) { c = c + 32; capital = 1; }
+        store8(out + 1 + i - d, c);
+        i = i + 1;
+    }
+    store8(out + 1 + n - d, 0);
+    return capital;
+}
 
 # The language for a file: `path` and its first `n` bytes (`buf`). See the
 # header for the order. Never 0.
@@ -309,10 +230,15 @@ fn _owl_detect(path, buf, n) {
             if (_owl_overlay_is_new(r) == 1) { return r; }
         }
     }
-    var c = detect_language_combined(path, buf, n);
+    var low[40];
+    var route = path;
+    if (detect_language(path) == 0) {
+        if (_lang_lower_ext(path, &low) == 1) {
+            if (detect_language(&low) != 0) { route = &low; }
+        }
+    }
+    var c = detect_language_combined(route, buf, n);
     if (c != 0) { return c; }
-    var x = _owl_supplement(path, buf, n);
-    if (x != 0) { return x; }
     var s = _owl_detect_language_from_content(buf, n, path);
     if (s != 0) { return s; }
     return "plain";

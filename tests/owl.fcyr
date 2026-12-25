@@ -322,4 +322,4 @@ fn _harness_main() {
 }
 
 var _ec = _harness_main();
-syscall(60, _ec);
+syscall(SYS_EXIT, _ec);

@@ -30,24 +30,6 @@ CHANGELOG, and deletes the row here.
 
 ## Open
 
-Paths are relative to the shared parent of the repos.
-
-From the 2026-10-31 audit (owl 1.5.3, `../../audit/2026-10-31-audit.md`):
-
-| File | Severity | Audit ID |
-|------|----------|----------|
-| `sit/docs/development/issues/2026-10-31-sit-diff-path-flattens-whole-head-tree.md` | High | INFO-004 |
-| `sit/docs/development/issues/2026-10-31-sit-read-api-unbounded-store-lock-wait.md` | Medium | INFO-005 |
-| `sit/docs/development/issues/2026-10-31-sit-diff-path-unreadable-reads-as-absent.md` | Medium | INFO-006 |
-| `sit/docs/development/issues/2026-10-31-sit-gitattributes-eol-not-applied.md` | Low | INFO-007 |
-| `sit/docs/development/issues/2026-10-31-sit-read-bundle-commit-tree-hex-dangling.md` | Low | INFO-008 |
-| `vyakarana/docs/development/issues/2026-10-31-vyakarana-stream-buffers-never-reclaimed.md` | Medium | INFO-009 |
-| `vyakarana/docs/development/issues/2026-10-31-vyakarana-public-api-for-owl-private-uses.md` | Low | — |
-| `cyrius/docs/development/issues/2026-10-31-cyrius-linux-argv-needs-proc.md` | Low | INFO-010 |
-
-From the owl 1.6.0 work:
-
-| File | Severity | Audit ID |
-|------|----------|----------|
-| `vyakarana/docs/development/issues/2026-10-31-vyakarana-missing-routes.md` | Low | — |
-| `cmdit/docs/development/issues/2026-10-31-cmdit-completions-verbless-tools.md` | Medium | — |
+None. The ten filings of 2026-10-31 are resolved upstream, in sit 1.13.2,
+vyakarana 2.10.1, cmdit 1.5.1 and cyrius 6.7.21, and owl 1.6.2 takes all four:
+`CHANGELOG.md` [1.6.2] says what each changed here.

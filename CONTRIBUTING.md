@@ -4,7 +4,7 @@ Thanks for wanting to help `owl` see more.
 
 ## Prerequisites
 
-- Cyrius toolchain 5.9.36+ (`cyrius` on `$PATH`) — <https://github.com/MacCracken/cyrius>
+- The Cyrius toolchain that `cyrius.cyml` pins (`cyrius` on `$PATH`) — <https://github.com/MacCracken/cyrius>
 - A POSIX-ish host (Linux primary; macOS best-effort). `owl` targets
   AGNOS long-term, but the development shape is portable.
 
@@ -13,12 +13,12 @@ Thanks for wanting to help `owl` see more.
 1. Fork and clone
 2. `cyrius deps` — populates `lib/` from `cyrius.cyml [deps]`. `lib/`
    is gitignored, so this step is mandatory after every fresh
-   checkout. The toolchain pin in `cyrius.cyml [package].cyrius`
-   (currently `5.9.36`) is the only authority for the Cyrius version
-   — never create a `.cyrius-toolchain` file.
+   checkout. The toolchain pin in `cyrius.cyml [package].cyrius` is
+   the only authority for the Cyrius version — never create a
+   `.cyrius-toolchain` file.
 3. Branch from `main`
 4. Make your change
-5. `sh scripts/smoke.sh build/owl` and `cyrius test tests/owl.tcyr` before opening a PR
+5. `bash scripts/smoke.sh build/owl` and `cyrius test` before opening a PR
 6. Reference the ROADMAP milestone your change belongs to
 
 ## Build / Test / Smoke
@@ -26,12 +26,12 @@ Thanks for wanting to help `owl` see more.
 ```sh
 cyrius deps
 cyrius build src/main.cyr build/owl
-cyrius test  tests/owl.tcyr
-sh scripts/smoke.sh build/owl
+cyrius test
+bash scripts/smoke.sh build/owl
 ```
 
 There is no Makefile — `cyrius <subcommand>` is the whole build system.
-Never shell out to `cc5` directly.
+Never shell out to `cycc` directly.
 
 ## Scope Discipline
 
@@ -41,9 +41,9 @@ read it before proposing a feature in those areas. If you think the
 line should move, update the spec in the same PR that moves it.
 
 The [ROADMAP](docs/development/roadmap.md) is the source of truth for milestone order.
-One milestone at a time; don't skip ahead. Post-v1 ideas live in the
-roadmap's "Post-v1 ideas (deferred)" section — don't sneak them into
-earlier milestones, even when they seem trivial.
+One milestone at a time; don't skip ahead. Later ideas live in the
+roadmap's "Beyond 1.6.x" section — don't sneak them into earlier
+releases, even when they seem trivial.
 
 ## Code Style
 

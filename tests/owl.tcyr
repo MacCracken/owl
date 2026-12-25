@@ -16,8 +16,8 @@ fn main() {
     assert_eq(streq("-V", "-h"), 0, "streq rejects unequal c-strings");
     assert_eq(strlen("owl"), 3, "strlen of 'owl' is 3");
 
-    # Version string shape. Keep the literal here in sync with OWL_VERSION
-    # in src/main.cyr and with VERSION. M8 CI check will enforce.
+    # Version string shape only. That OWL_VERSION, VERSION and the CHANGELOG
+    # agree is checked by the docs job of ci.yml.
     test_group("version string shape");
     var v = "owl 0.1.0";
     assert(strlen(v) > 4, "version string is longer than 4 chars");
@@ -27,4 +27,4 @@ fn main() {
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

@@ -99,7 +99,7 @@ wins.
 | | `--wrap=<mode>` | `auto` (default), `never`, `character` |
 | | `--strip-ansi=<when>` | `auto` (default), `always`, `never` (`never` is `-r`) |
 | | `--line-range=<A:B>` | 1-indexed inclusive range: `A:B`, `A:`, `:B` or `A` |
-| | `--diff` | Show only the lines with change markers |
+| | `--diff` | Show only the lines with change markers. No effect with `-x`, `--format=ndjson`, `-p` without `--line-range`, or on a file shown as hex |
 | | `--format=<fmt>` | `text` (default) or `ndjson`: one JSON object per token (needs a grammar) |
 | `-h` | `--help` | Print help and exit |
 | `-V` | `--version` | Print version and exit |
@@ -156,8 +156,9 @@ routing, and owl keeps no language table of its own (`src/lang.cyr`):
    interpreter (e.g. `#!/usr/bin/env node` → javascript), and content votes
    for the ambiguous assembly extensions (`.s`: x86-64 or AArch64; `.asm`:
    NASM or GNU as)
-5. owl's supplement: the few routes owl 1.5.3 had and vyakarana does not yet
-   (`.tcyr` / `.bcyr` / `.fcyr` → cyrius; six shebang interpreters)
+5. If the path has no route of its own, step 4 once more with its last
+   extension in lower case (`README.MD`, `MAIN.C`; 1.6.2). An extension that
+   means something in capitals (`.S`) is found in step 4
 6. Opening-bytes sniff for JSON / YAML / TOML / markdown. Markdown is never
    sniffed for a dotfile, where `# ` opens a comment (INFO-013)
 7. Fallback: plain text, no highlighting
@@ -229,20 +230,17 @@ When showing multiple files, a header precedes each. A trailing horizontal rule 
 
 ## 8. Configuration File
 
-Location: platform-appropriate config dir (e.g. `$XDG_CONFIG_HOME/owl/config.toml` or AGNOS/Cyrius equivalent).
+Location: `$OWL_CONFIG`, else `$XDG_CONFIG_HOME/owl/config.cyml`, else `~/.config/owl/config.cyml`. One `key = value` a line, no sections, and a comment takes a line of its own (ADR 0005).
 
 Example:
 
-```toml
-theme = "nocturne-dark"
-paging = "auto"
+```
+theme = dark
+paging = auto
 tabs = 2
-wrap = "auto"
-
-[style]
-numbers = true
-header = true
-changes = true
+wrap = auto
+style = auto
+ext.conf = shell
 ```
 
 CLI flags override config file values. Environment variables override config file but are overridden by CLI flags.
@@ -270,7 +268,8 @@ On `SIGPIPE` (downstream reader closed), exit cleanly without error message. Thi
 - Errors go to stderr, never stdout.
 - One file failing does not abort other files. `owl a.txt missing.txt b.txt` reads `a`, prints an error for `missing`, then reads `b`. Exit code reflects partial failure.
 - Error format: `owl: <path>: <reason>` — mirrors classic Unix utilities.
-- Binary file detection: if a file appears to be binary (null bytes in first N bytes, or failed UTF-8 decode at high rate), print a one-line notice to stderr and skip unless `--show-all` or `--plain` is set.
+- Binary file detection: a file with a NUL byte in the first block read is shown as a hex dump (`-x`) unless `--show-all` or `--plain` is set.
+- `--diff` on a file that cannot be compared prints `owl: <reason> - no diff` to stderr and exits 0: outside a repository, over 8 MiB or 512 Ki lines on either side, a missing or damaged object, a `.gitattributes` filter, a HEAD that does not open, a `.git`, `.sit` or HEAD that is a symlink, a store another process holds (owl waits one second, once a run), and so on. The gutter shows no markers for such a file. A file with no lines left, standard input, and `--style=no-changes` give no output and no reason. Known gap, in sit: a repository whose HEAD it cannot resolve (git's reftable format, a damaged branch ref) counts as one without commits, and every line is shown as new.
 
 ---
 
@@ -304,7 +303,7 @@ A conforming implementation should pass at least:
 - `owl missing.txt` exits non-zero, prints error to stderr, stdout is empty
 - `owl a missing b` prints a and b, error for missing, exits non-zero
 - `owl huge.log | head -5` exits cleanly without broken-pipe error
-- `owl binary.bin` skips with notice
+- `owl binary.bin` prints a hex dump
 - `owl -p file.py` produces byte-identical output to `cat file.py`
 - `NO_COLOR=1 owl file.py` produces no ANSI codes
 - `owl --language rust plain.txt` highlights as Rust

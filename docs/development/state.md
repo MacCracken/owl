@@ -1,10 +1,34 @@
 # owl — Current State
 
 > Refreshed every release. CLAUDE.md is preferences/process/procedures
-> (durable); this file is **state** (volatile). Add release-hook wiring
-> when the repo's release workflow lands.
+> (durable); this file is **state** (volatile). The release workflow does
+> not touch it: update it by hand.
 
 ## Version
+
+**1.6.2** — 2026-12-25. **cyrius 6.7.24, and the ten things owl had filed
+upstream.** Pins: cyrius 6.7.18 → 6.7.24, vyakarana 2.10.0 → 2.10.2, sit
+1.13.0 → 1.13.5, cmdit 1.5.0 → 1.5.3. What each upstream repair changed here:
+- sit (INFO-004 – 008): a repository that repeats one subtree costs 2.5 MB to
+  view, not 4.3 GB; a locked store delays owl by a second, once a run, not
+  without end; `--diff` says why it has no answer (`_vcs_no_answer`), but for
+  a HEAD that sit cannot resolve, where every line is still new; a CRLF
+  working copy under `.gitattributes` is clean; both sides of a diff are held
+  to 8 MiB and 512 Ki lines; the link has three undefined functions, not four.
+- vyakarana (INFO-009 and two requests): one token stream serves the whole
+  run, so highlighting a 104 KB file 60 times peaks at 3.2 MB, not 49.0; the
+  routing supplement is gone; `tokenbuf_reset` is public.
+- cyrius (INFO-010): argv comes from the entry stack, so owl runs without
+  `/proc`.
+- cmdit: completions would work now. They are not built (roadmap).
+
+Repaired in owl: an extension in capitals (`README.MD`, `MAIN.C`) has a
+language again, which 1.6.0 had lost; and the parked `src/fetch.cyr` passed a
+host name where sandhi takes an address, which is why every connection timed
+out. Token colours change in 45 of 49 grammars, and in the other four (go,
+graphql, json, toml) for a byte order mark, a form feed or a vertical tab;
+vyakarana 2.10.2's changelog lists every change. The release binary is
+646,368 bytes, 1,480,296 before.
 
 **1.6.1** — 2026-11-06. **The mouse wheel scrolls a paged file.** `-X` keeps
 less on the normal screen, where a terminal gives the wheel to its own
@@ -560,8 +584,11 @@ complete; full owl attack surface audited and hardened.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`) —
-  bumped from `6.7.9` at 1.5.1. The 6.7.10–6.7.18 migration notes
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`) —
+  bumped from `6.7.18` at 1.6.2. One entry of the migration notes
+  reaches owl: argv is read from the entry stack (6.7.21), which moved
+  the FINDING-038 gate from exit 2 to exit 4. `6.7.18` came in at 1.5.1,
+  from `6.7.9`. The 6.7.10–6.7.18 migration notes
   changed nothing in owl's code, but four things changed around it:
   - string literals parse `\x??` (6.7.11);
   - DCE compacts past 4,096 dead-code runs (6.7.14);
@@ -587,11 +614,18 @@ complete; full owl attack surface audited and hardened.
   `5.10.10`→`6.0.56` (1.3.7, agnos target), `6.0.56`→`6.1.14`
   (1.3.8). CI and the release workflow both read this value out
   of `cyrius.cyml`, so a bump needs no workflow edit.
-- **vyakarana pin**: `2.10.0` (in `cyrius.cyml [deps.vyakarana].tag`)
-  — bumped from 2.5.0 at 1.5.1. No token kind, `Token` layout or
-  public-API change across the range. Every function owl calls is
-  present with the same arity, and `_grammars_bootstrapped`, the one
-  internal owl writes, keeps its meaning. What arrives:
+- **vyakarana pin**: `2.10.2` (in `cyrius.cyml [deps.vyakarana].tag`)
+  — bumped from 2.10.0 at 1.6.2. No token kind or `Token` layout
+  changes, and every function owl called at 1.6.1 is there with the same
+  arity. owl uses public names only since 1.6.2: it stopped writing the
+  internal flag `_grammars_bootstrapped` at 1.6.0, and `_tokenbuf_reset`
+  has a public name now. 2.10.1 adds `tokenize_stream_reset` and
+  `tokenbuf_reset`, both used here, and the 13 routes of owl's old
+  supplement. 2.10.2 is an audit release: tokens change in 45 grammars,
+  and in the other four for a byte order mark, a form feed or a vertical
+  tab. 2.10.0 came in at 1.5.1, from 2.5.0, with no change to a token
+  kind, the `Token` layout or the arity of a function owl called then.
+  What arrived with it:
   - three grammars (2.9.9);
   - deliberate token-boundary changes (2.6.0 shell, 2.7.0 / 2.9.7
     numbers, 2.7.1 / 2.9.6 prefixes, 2.9.5 delimiters);
@@ -599,11 +633,7 @@ complete; full owl attack surface audited and hardened.
     2.9.12);
   - compacted grammar blobs (2.9.0).
 
-  `grammar_load` still matches embedded blobs only on the exact
-  relative path `grammars/<name>.cyml`, so owl's absolute bundled
-  paths and its user overlay still read from disk. Not adopted yet:
-  `detect_language_registered` (2.9.8) and documents and incremental
-  retokenization (2.9.11). 2.5.0 at 1.5.0 moved onto the 6.7 line with no source, grammar,
+  2.5.0 at 1.5.0 moved onto the 6.7 line with no source, grammar,
   token-kind or API change (its minor marks the language minor, as
   owl's does). 2.4.3 at 1.4.9 is a toolchain re-pin with no source or grammar
   change, and it cuts `dist/vyakarana.deps` from 11 leaves to 4.
@@ -620,8 +650,13 @@ complete; full owl attack surface audited and hardened.
   history: API broke at 2.0.0 (`tokenize_source` → push-based
   streaming primitive per [ADR 0017](https://github.com/MacCracken/vyakarana/blob/main/docs/adr/0017-streaming-api.md));
   owl migrated at 1.3.1 (one-shot feed) + 1.3.6 (per-chunk feed).
-- **sit pin**: `1.13.0` (in `cyrius.cyml [deps.sit].tag`) — bumped
-  from `1.7.0` at 1.5.1. The ADR 0009 surface owl calls is unchanged;
+- **sit pin**: `1.13.5` (in `cyrius.cyml [deps.sit].tag`) — bumped
+  from `1.13.0` at 1.6.2. New on owl's path: `sit_last_result`,
+  `sit_set_diff_limit` and `sit_set_store_wait` (1.13.2), and a
+  symlinked `.git`, `.sit` or HEAD is refused (1.13.1), but for a relative
+  link inside the directory and a HEAD linked to a ref name.
+  `1.13.0` came in at 1.5.1, from `1.7.0`. The ADR 0009 surface owl calls
+  is unchanged;
   it was amended at 1.11.0 for what `sit_repo_open` drops and for the
   per-call store lock. On owl's path:
   - git tree modes are read as git wrote them (1.12.0); this fixed
@@ -629,18 +664,16 @@ complete; full owl attack surface audited and hardened.
   - `sit_diff_path` no longer retains blobs (R1) or diffs unchanged
     files (R9);
   - no reads through symlinked directories (G1);
-  - packs are mapped read-only, which is why `mmap` is a stdlib entry
-    again (1.7.4);
+  - packs are mapped read-only (1.7.4);
   - `sit gc` packs are readable (1.10.0);
   - the final newline is part of the last line (1.7.2).
 
   Locking: the read API takes `.sit/objects.flock` **shared, per
-  call**. A running `sit` command never blocks owl; the gutter waits
-  only while `sit gc` / `fsck --prune` hold it exclusively. ⚠ The read
-  bundle carries a fourth unresolved symbol, `commit_tree_hex` (since
-  sit 1.7.6), which ADR 0013 does not list. It is unreachable from
-  owl, so this is an upstream gap. 1.7.0 came in at 1.5.0, bumped
-  from `1.6.4`. Nothing on owl's path changed: the read fold
+  call**, when the file is there. A running `sit` command never blocks
+  owl; the gutter waits only while `sit gc` / `fsck --prune` hold it
+  exclusively, and since 1.6.2 for a second at most. sit writes "sit:
+  waiting for `sit gc` …" to stderr when it waits. 1.7.0 came in at 1.5.0,
+  bumped from `1.6.4`. Nothing on owl's path changed: the read fold
   gains 169 lines of conflict-recording CLI code (`conflicts_*`,
   `cmd_status`, `cmd_reset`), none of it reachable from `sit_diff_path`.
   Its bearer-token binding (ADR 0014) is network-side, outside the
@@ -692,6 +725,12 @@ complete; full owl attack surface audited and hardened.
 
 ## Binary
 
+- **646,368 bytes (`CYRIUS_DCE=1`) at 1.6.2**, 1,480,296 before (−56 %).
+  `--agnos` DCE is 645,976 and the plain build 2,268,176. The toolchain and
+  the deps are nearly all of it: owl's own changes add 432 bytes to the same
+  build. Highlighting `scripts/smoke.sh` takes 27 ms (65 before), a small file
+  6.0 ms (9.1), `--version` 1.9 ms (2.1), best of several runs on a busy
+  machine.
 - **1,480,296 bytes (`CYRIUS_DCE=1`) at 1.6.1**, +4,264 over 1.6.0, for one
   small function. `--agnos` DCE is 1,473,424 and the plain build 3,483,240,
   each +168.
@@ -737,8 +776,8 @@ complete; full owl attack surface audited and hardened.
   the diff path genuinely needs). The agnos binary tracks it.
 - **Adding URL support would cost 521,352 bytes** (measured:
   2,948,696 → 3,470,048), giving back 81% of that win. One of the
-  three reasons `src/fetch.cyr` is parked — see §Next.
-- Link warnings are down 15 → 3. The survivors are
+  two reasons `src/fetch.cyr` is parked — see the roadmap.
+- Link warnings are down 15 → 3 (four from 1.5.1 to 1.6.1). The survivors are
   `load_signing_seed` / `sign_commit_body` / `verify_commit_body`,
   which sit documents as intentional dead-path placeholders in the
   read fold, referenced only by commit's signing path the read API
@@ -757,19 +796,19 @@ complete; full owl attack surface audited and hardened.
 
 ## Source
 
-- 5,210 lines across 8 built modules at 1.6.1 (`fetch.cyr`, 325, is not
+- 5,142 lines across 8 built modules at 1.6.2 (`fetch.cyr`, 335, is not
   built — see §Next):
-  - `src/main.cyr` (2,728) — entry, CLI (two-pass since 1.5.3; parsed by
+  - `src/main.cyr` (2,705) — entry, CLI (two-pass since 1.5.3; parsed by
     cmdit since 1.6.0), mode resolution, render dispatch, decorated frame,
     gutter, wrap, hex dump, ndjson, `--follow` (coloured through a
     vyakarana document since 1.6.0), the shared slurp (`_hl_slurp`) and the
     grammar bootstrap (user overlay, then vyakarana's embedded set)
-  - `src/vcs.cyr` (593) — sit-backed change markers (1.4.0); stat-only repo
-    probe, worktree size / line pre-check, and symlink / `.git`-file / `..`
-    skips (1.5.3)
-  - `src/lang.cyr` (456) — routing: ext overrides, new-name user grammars,
-    vyakarana's routes, owl's supplement, the opening sniff. No language
-    table since 1.6.0
+  - `src/vcs.cyr` (622) — sit-backed change markers (1.4.0); stat-only repo
+    probe, and symlink / `.git`-file / `..` skips (1.5.3); one limit for both
+    sides and a reason when sit has no answer (1.6.2)
+  - `src/lang.cyr` (382) — routing: ext overrides, new-name user grammars,
+    vyakarana's routes, again with the extension in lower case, the opening
+    sniff. No language table since 1.6.0
   - `src/theme.cyr` (539) — bundled and user themes, the 10-kind palette,
     ANSI emission (through `out_write` since 1.5.3)
   - `src/config.cyr` (416) — `key = value` parser and `cfg_read_regular`,
@@ -795,6 +834,14 @@ complete; full owl attack surface audited and hardened.
 - `tests/owl_config.fcyr` — **fuzz harness for the config and theme
   parsers (1.5.3)**, closing the 1.4.6 audit's follow-up. 6 invariants
   checked against reference models; it caught 11 planted mutations.
+- **1.6.2 gates**, shown to fail against 1.6.1: the first extension of 47
+  grammars in capitals (not `asm_aarch64`, which shares `.s`, nor `dockerfile`,
+  which has none), 300 files under a 64 MB cap, every reason `--diff` gained
+  for no answer, a clean CRLF working copy, HEAD with one subtree a million
+  times over, a held `.sit` lock, a run without `/proc`. The rest hold what
+  1.6.1 already did: languages alternating on one stream, a working copy over
+  the byte limit and one over the line limit, a `.git` linked inside its
+  directory, `.S`, and four names that folding capitals must not change.
 - **1.6.1 gates**, each shown to fail against a mutant of `_pager_wheel`
   (nine mutants: no wheel, no probe, a user's `LESS` overwritten, no
   first-word check, no `exec`, one line a notch, the `--mouse` arm first, each
@@ -833,42 +880,40 @@ complete; full owl attack surface audited and hardened.
 
 ## Dependencies
 
-- **Cyrius stdlib** — **18 entries at 1.5.1**: `mmap` re-added, because
-  sit 1.7.4+ maps git packs read-only. `cyrius deps` also vendors
-  `lib/cmdit.cyr` (sit's CLI dep), which no bundle includes. (17 at
-  1.4.9–1.5.0; 22 at 1.4.7–1.4.8,
+- **Cyrius stdlib** — **16 entries at 1.6.2**: `mmap` left, because the
+  modules that need it include it. (17 at 1.6.0–1.6.1, where `assert` moved
+  to `[test]`; 18 at 1.5.1–1.5.3; 17 at 1.4.9–1.5.0; 22 at 1.4.7–1.4.8,
   38 before that). owl's own viewer surface needs `syscalls`,
   `alloc`, `fmt`, `io`, `fs`, `str`, `string`, `vec`, `args`,
-  `hashmap`, `process`, `assert`; sit-read's diff path adds
+  `process`; sit-read's diff path adds `hashmap`,
   `chrono`, `freelist`, `sankoch`, `sigil`, `patra`. The list is
-  the union of `dist/sit-read.deps` (15) and `dist/vyakarana.deps`
-  (4) plus owl's own surface, checked against the link. At 6.6.20
-  the folded modules include their own requires: `sigil.cyr`
-  brings `ct` / `bayan` / `random` / `keccak` / `tagged`, and
-  `cyrius deps` materializes all 58 `lib/` files from a clean tree.
+  the union of `dist/sit-read.deps` (10) and `dist/vyakarana.deps`
+  (4) plus owl's own surface, checked against the link. The folded
+  modules include their own requires, and `cyrius deps` materializes
+  all 60 `lib/` files from a clean tree.
   The reasoning and the bump procedure are in `cyrius.cyml`'s
   `[deps]` comment.
 - **`sakshi` / `sankoch` / `sigil` / `patra` are stdlib leaves,
   not git deps** (since 1.4.5, tracking sit 1.3.6). All four ship
   in the cyrius stdlib snapshot, so the `cyrius` pin in
-  `[package]` is the only version lever for them, and
-  `cyrius.lock` carries just 2 commit pins (vyakarana + sit).
+  `[package]` is the only version lever for them (sigil 3.14.9,
+  sankoch 2.10.2, patra 1.17.3, sakshi 2.7.1 at 6.7.24).
   ⚠ Do **not** re-add them as `[deps.<name>]` git blocks: a git
   pin overlays the older file on top of the snapshot for
   everything downstream, and `deps --verify` cannot detect it
   because the lock is written from disk and records the
   downgraded file's own hash. patra (1.13.0) and sigil (3.12.7)
   made the same change upstream for the same reason.
-- **vyakarana** 2.10.0 — tokenizer + **49** bundled grammars (nasm, mdx, lean at 1.5.1)
+- **vyakarana** 2.10.2 — tokenizer + **49** bundled grammars (nasm, mdx, lean at 1.5.1)
   (git-tag pinned in `[deps.vyakarana]`). 11 → 46 grammars across
   the 1.2.x/1.3.x cascade and 2.3.5's `openqasm`; 2.0.0
   streaming-API break migrated at 1.3.1/1.3.6; 2.4.0 made that
   streaming path chunk-invariant.
-- **cmdit** 1.5.0 — the AGNOS getopt-long library (direct dependency since
+- **cmdit** 1.5.3 — the AGNOS getopt-long library (direct dependency since
   1.6.0; vendored before that as sit's own dependency). Parses owl's CLI.
-  The tag is the one sit pins, so `lib/cmdit.cyr` is one file at one
-  version. `cyrius.lock` carries 3 commit pins (cmdit, sit, vyakarana).
-- **sit** 1.13.0 — AGNOS-native VCS (added 1.4.0). owl consumes its
+  sit 1.13.5 asks for 1.5.1; `lib/cmdit.cyr` is one file, and owl's tag is
+  the one used. `cyrius.lock` carries 3 commit pins (cmdit, sit, vyakarana).
+- **sit** 1.13.5 — AGNOS-native VCS (added 1.4.0). owl consumes its
   ADR-0009 library surface (`sit_repo_open` / `sit_diff_path` /
   `sit_repo_close` + `ann_*` accessors) for the VCS change-marker
   gutter, replacing the git fork+execve scaffold. Reaching it
@@ -939,12 +984,12 @@ Headlines:
 - **022 MEDIUM:** per-file memory growth.
 - **023 MEDIUM:** gutter stack under-write.
 
-Informational: INFO-004 – 008 are sit's (tree-bomb memory; unbounded lock
-wait; unreadable vs unchanged; gitattributes; `commit_tree_hex`), INFO-009
-vyakarana's (per-stream memory), INFO-010 cyrius's (argv via `/proc`), and
-INFO-011 – 015 owl-side (CR/BS accepted; piped-tab expansion an open
-decision; the `.bashrc` sniff and `--` deferred to 1.6.x; the spec
-corrected).
+Informational: INFO-004 – 010 were upstream's and are closed at 1.6.2: sit's
+tree-bomb memory, unbounded lock wait, unreadable read as unchanged,
+gitattributes and `commit_tree_hex`; vyakarana's per-stream memory; cyrius's
+argv via `/proc`. INFO-011 – 015 are owl's: CR/BS accepted, piped-tab
+expansion decided and the `.bashrc` sniff and `--` closed at 1.6.0, the spec
+corrected.
 
 Open informational items:
 
@@ -973,6 +1018,26 @@ Open informational items:
   make the same call. Revisit only if owl grows a non-UTF-8 mode.
 
 ## Verification
+
+All green at 1.6.2 on cyrius `6.7.24`:
+- **builds:** host / DCE / `-D CYRIUS_POISON` / `--agnos` / DCE `--agnos` /
+  `--aarch64`, and the DCE build again from a clean `lib/`, byte for byte the
+  same. The aarch64 build, under `qemu-aarch64`, highlights `src/lang.cyr` as
+  the host build does; the agnos build has not been run;
+- **unit tests:** `cyrius test` 7/7;
+- **fuzz:** `cyrius fuzz` 2/2, also under `--poison`;
+- **smoke:** green on the plain and DCE builds, and on the plain build with
+  `OWL_POISON_BIN`;
+- **lint:** 0 warnings;
+- **CI's other jobs:** the source scan and the document and version checks
+  pass. The scan's `waitpid` pattern could not match before (`|` in a basic
+  regular expression) and is repaired.
+
+Output A/B against 1.6.1 (141 files: vyakarana's corpus and owl's own sources,
+tests, scripts, docs and grammars): `-p` equals the file; highlighted output
+without its colours, and the `text` fields of `--format=ndjson`, give the file
+back; `-n`, `-x`, `-A` and `--line-range` print what 1.6.1 printed. Colours
+differ in 16 of them.
 
 All green at 1.5.3 on cyrius `6.7.18`:
 - **builds:** host / DCE / `-D CYRIUS_POISON` / `--agnos` / DCE `--agnos` /
@@ -1083,36 +1148,20 @@ At 1.4.7 on cyrius `6.5.35`:
 
 ## Next
 
-Forward work lives in [`roadmap.md`](roadmap.md). What is left of **1.6.x**
-is blocked upstream:
-- shell completions, on a cmdit fix;
-- `--diff-from`, on a sit API that takes a ref;
-- retiring the routing supplement, on vyakarana gaining those routes.
+Forward work lives in [`roadmap.md`](roadmap.md). Of **1.6.x**, shell
+completions can be built since cmdit 1.5.1, and `--diff-from` waits on a sit
+API that takes a ref. URL support waits on an audit and AGNOS theming on
+AGNOS, with the reasons recorded there.
 
-URL support and AGNOS theming are blocked too, with the reasons recorded
-there.
-
-Open follow-ups:
-
-- **Upstream, from the 2026-10-31 audit.** Drafted in
-  [`issues/`](issues/README.md), one file each with a repro, for the user to
-  carry upstream. None is filed yet.
-  - **sit:** INFO-004, the tree-bomb `.git` (impact HIGH: resolve one path
-    by its components instead of flattening HEAD's tree); INFO-005, an
-    unbounded lock wait; INFO-006, unreadable vs unchanged; INFO-007,
-    gitattributes; INFO-008, `commit_tree_hex`.
-  - **vyakarana:** INFO-009, per-stream memory.
-  - **cyrius:** INFO-010, argv via `/proc`.
-- **Upstream, from 1.6.0** (also in [`issues/`](issues/README.md)):
-  - **vyakarana:** the 13 routes owl's supplement carries;
-  - **cmdit:** completion scripts that complete nothing in a verb-less
-    tool's first argument.
-- **cyrius stdlib constant collisions.** Filed
-  (`cyrius/docs/development/issues/2026-06-14-stdlib-constant-value-collisions.md`).
+Nothing owl has filed upstream is open ([`issues/`](issues/README.md)). The
+sit API above, a sit result for a HEAD that cannot be resolved, and routes for
+extensions in capitals in vyakarana, are not filed yet.
 
 Closed and kept for the record: INFO-002, the `getenv` 8 KB window
 (fixed in cyrius 6.5.36, re-verified at 1.4.9 and 1.5.1); sit-read
 adoption (1.4.7); the `_stream_grow` collision (vyakarana 2.4.2, at
 owl 1.4.8); the escape-classifier fuzz harness (1.4.7); the config and
 theme parser harness (1.5.3); INFO-012 decided, INFO-013 / 014 closed
-(1.6.0).
+(1.6.0); the ten upstream filings of 2026-10-31 (1.6.2); cyrius's stdlib
+constant collisions (fixed in cyrius 6.2.43) and `private` functions that
+collided across files (6.5.38).

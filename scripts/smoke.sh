@@ -1010,15 +1010,16 @@ if command -v timeout > /dev/null 2>&1 && mkfifo "$og/zz-fifo.cyml" 2>/dev/null;
 else
     echo "smoke: NOTE — timeout or mkfifo unavailable; skipping the overlay FIFO gate" >&2
 fi
-# (g) owl's supplement: routes owl 1.5.3 had that vyakarana 2.10.0 does not
-# (vyakarana/docs/development/issues/2026-10-31-vyakarana-missing-routes.md).
+# (g) The 13 routes owl 1.5.3 had and vyakarana 2.10.0 did not. owl carried
+# them in a supplement of its own through 1.6.1; vyakarana 2.10.1 routes them.
+# The capital `.FCYR` is owl's lower-case retry (1.6.2, below).
 for pair in t.tcyr:cyrius b.bcyr:cyrius f.FCYR:cyrius; do
     f=${pair%%:*}; lang=${pair#*:}
     printf '# a comment\nvar x = 1;\n' > "$TMPDIR/r160/cwd/$f"
     out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r160/cwd/$f")
     case "$out" in
         *"($lang)"*) ;;
-        *) fail "1.6.0 supplement: $f should route to ($lang)" ;;
+        *) fail "1.6.0 (g): $f should route to ($lang)" ;;
     esac
 done
 for pair in "env deno:javascript" "env -S deno run:javascript" "rust-script:rust" \
@@ -1028,7 +1029,7 @@ for pair in "env deno:javascript" "env -S deno run:javascript" "rust-script:rust
     out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r160/cwd/s")
     case "$out" in
         *"($lang)"*) ;;
-        *) fail "1.6.0 supplement: #!/usr/bin/$interp should route to ($lang)" ;;
+        *) fail "1.6.0 (g): #!/usr/bin/$interp should route to ($lang)" ;;
     esac
 done
 # (h) INFO-013: a dotfile is never sniffed as markdown — `# ` opens a shell
@@ -1041,6 +1042,12 @@ for f in .bashrc .gitignore .env.example; do
         *"(markdown)"*) fail "INFO-013: $f was sniffed as markdown" ;;
     esac
 done
+# vyakarana 2.10.1 routes the shell's own dotfiles by name.
+out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r160/cwd/.bashrc")
+case "$out" in
+    *"(shell)"*) ;;
+    *) fail "INFO-013: .bashrc should route to (shell)" ;;
+esac
 printf '# Title\n\ntext\n' > "$TMPDIR/r160/cwd/NOTES"
 out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r160/cwd/NOTES")
 case "$out" in
@@ -2454,17 +2461,40 @@ raw=$(printf '%s' "$out" | tr -dc '\377' | wc -c)
 case "$out" in *'\ufffd'*) ;; *) fail "FINDING-037: invalid UTF-8 not replaced with \\ufffd" ;; esac
 printf '%s' "$out" | grep -qF "$(printf '\303\251')" || fail "FINDING-037: valid UTF-8 no longer passes through"
 
-# FINDING-038 — a command line owl cannot read is an error, not "no
-# arguments". Through 1.5.2 owl silently read stdin instead (no /proc, or
-# fd exhaustion as here).
+# FINDING-038 — owl never takes a command line it could not read for "no
+# arguments". Through 1.5.2, with no /proc or no free fd (as here), it read
+# stdin instead of the file it was given. 1.5.3 – 1.6.1 refused with exit 2,
+# "cannot read the command line". From cyrius 6.7.21 the arguments come from
+# the initial stack and need neither, so what fails here is opening the file.
 echo hi > "$TMPDIR/s38.txt"
+echo STDIN > "$TMPDIR/s38.in"
 set +e
 # No redirect inside: with only fds 0-2 allowed the shell itself could not
 # open one, and owl would never run.
-err=$(sh -c "ulimit -n 3; '$BIN_ABS' '$TMPDIR/s38.txt'" 2>&1 >/dev/null); rc=$?
+sh -c "ulimit -n 3; '$BIN_ABS' '$TMPDIR/s38.txt'" \
+    < "$TMPDIR/s38.in" > "$TMPDIR/s38.out" 2> "$TMPDIR/s38.err"; rc=$?
+v38=$(sh -c "ulimit -n 3; '$BIN_ABS' --version" < "$TMPDIR/s38.in" 2>/dev/null)
 set -e
-[ "$rc" -eq 2 ] || fail "FINDING-038: unreadable command line exited $rc, want 2"
-case "$err" in *'command line'*) ;; *) fail "FINDING-038: no error for an unreadable command line" ;; esac
+[ "$rc" -eq 4 ] || fail "FINDING-038: a file owl has no fd for exited $rc, want 4"
+[ ! -s "$TMPDIR/s38.out" ] || fail "FINDING-038: with no free fd owl printed: $(cat "$TMPDIR/s38.out")"
+case "$(cat "$TMPDIR/s38.err")" in
+    *"s38.txt: Too many open files"*) ;;
+    *) fail "FINDING-038: with no free fd owl said: $(cat "$TMPDIR/s38.err")" ;;
+esac
+[ "$v38" = "$v_long" ] || fail "FINDING-038: --version with no free fd printed '$v38'"
+# The other half: a root directory with no /proc. Needs an unprivileged user
+# namespace, which some systems refuse.
+mkdir -p "$TMPDIR/noproc"
+cp "$BIN_ABS" "$TMPDIR/noproc/owl"
+echo hi > "$TMPDIR/noproc/f.txt"
+if command -v unshare >/dev/null 2>&1 && unshare -r chroot / true < /dev/null > /dev/null 2>&1; then
+    # A plain chroot(8) leaves the environment alone; owl needs none of it.
+    out=$(env -i "$(command -v unshare)" -r "$(command -v chroot)" "$TMPDIR/noproc" /owl f.txt \
+        < "$TMPDIR/s38.in" 2>&1) || fail "FINDING-038: without /proc owl exited non-zero: $out"
+    [ "$out" = hi ] || fail "FINDING-038: without /proc owl printed: $out"
+else
+    echo "smoke: NOTE — no unprivileged user namespace; skipping the no-/proc gate" >&2
+fi
 
 # ── 1.5.3 parser gates (config.cyr / theme.cyr / lang.cyr) ──────────
 
@@ -2845,6 +2875,328 @@ EOF
     esac
 else
     echo "smoke: NOTE — script(1) unavailable; skipping the 1.6.1 mouse-wheel gates" >&2
+fi
+
+# ── 1.6.2: vyakarana 2.10.2, sit 1.13.5 ─────────────────────────────────
+
+# An extension in capitals routes as its lower-case form. Through 1.5.3 owl's
+# own table folded case; vyakarana's routes do not, so in 1.6.0 and 1.6.1
+# `README.MD` and `MAIN.C` had no language. Every bundled grammar's first
+# extension is asked for in capitals (asm_aarch64 shares `.s`, as above).
+mkdir -p "$TMPDIR/r162"
+caps=0
+for f in "$GRAMMARS_SRC"/*.cyml; do
+    g=$(basename "$f" .cyml)
+    [ "$g" != asm_aarch64 ] || continue
+    first=$(sed -n 's/^extensions *= *\["\([^"]*\)".*/\1/p' "$f" | head -n 1)
+    [ -n "$first" ] || continue
+    name="A$(printf '%s' "$first" | tr '[:lower:]' '[:upper:]')"
+    : > "$TMPDIR/r162/$name"
+    out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r162/$name")
+    case "$out" in
+        *"($g)"*) ;;
+        *) fail "1.6.2: $name should route to ($g)" ;;
+    esac
+    caps=$((caps + 1))
+done
+[ "$caps" -ge 40 ] || fail "1.6.2: only $caps extensions were tried in capitals"
+# What the path does not route still goes by content: a shebang wins over the
+# opening sniff for an unknown extension, in capitals or not.
+printf '#!/bin/sh\necho hi\n' > "$TMPDIR/r162/RUN.XYZ"
+out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r162/RUN.XYZ")
+case "$out" in
+    *"(shell)"*) ;;
+    *) fail "1.6.2: an unknown extension in capitals lost its shebang route" ;;
+esac
+# Only an extension is folded, and here the last dot is the directory's: a file
+# named in capitals (`MAKEFILE`) has no route, in a directory with a dot or not.
+mkdir -p "$TMPDIR/r162/D.PY"
+for f in MAKEFILE D.PY/MAKEFILE; do
+    echo x > "$TMPDIR/r162/$f"
+    out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r162/$f")
+    case "$out" in
+        *"("*")"*) fail "1.6.2: $f was given a language: $(printf '%s\n' "$out" | sed -n 2p)" ;;
+    esac
+done
+# A path that routes as written is not asked again: `Dockerfile.PY` is a
+# Dockerfile, as `Dockerfile.py` is.
+echo x > "$TMPDIR/r162/Dockerfile.PY"
+out=$(env -i PATH="$PATH" HOME="$TMPDIR/r160/nohome" "$BIN" -n "$TMPDIR/r162/Dockerfile.PY")
+case "$out" in
+    *"(dockerfile)"*) ;;
+    *) fail "1.6.2: Dockerfile.PY should route to (dockerfile)" ;;
+esac
+# An extension longer than any grammar's, in capitals.
+long=$(head -c 200 /dev/zero | tr '\0' 'A')
+echo x > "$TMPDIR/r162/x.$long"
+"$BIN" -n "$TMPDIR/r162/x.$long" > /dev/null || fail "1.6.2: a 200-letter extension exited non-zero"
+
+# One token stream serves every file. Through 1.6.1 each highlighted file took
+# a stream of its own on the never-freed heap: 300 views of this 72 KB file
+# needed 297 MB of address space, and need 50 MB now, as one view does. Under
+# the cap the first file gets its colour either way, so the last one is asked.
+i=0
+while [ $i -lt 2000 ]; do
+    echo "x$i = fn($i, \"text $i\")  # note"; i=$((i + 1))
+done > "$TMPDIR/r162/many.py"
+set --
+i=0; while [ $i -lt 300 ]; do set -- "$@" "$TMPDIR/r162/many.py"; i=$((i + 1)); done
+want=$("$BIN" --color=always --style=no-changes "$TMPDIR/r162/many.py" | tail -n 1)
+set +e
+( ulimit -v 65536 && exec "$BIN_ABS" --color=always --style=no-changes "$@" ) \
+    > "$TMPDIR/out" 2>"$TMPDIR/err"
+rc=$?
+set -e
+[ "$rc" = "0" ] || fail "1.6.2: 300 files under a 64 MB cap exited $rc: $(head -c 200 "$TMPDIR/err")"
+case "$want" in *$'\x1b['*) ;; *) fail "1.6.2: the many-files probe is not coloured" ;; esac
+[ "$(tail -n 1 "$TMPDIR/out")" = "$want" ] \
+    || fail "1.6.2: the last of 300 files is not drawn as the first (one stream per file?)"
+[ "$(wc -l < "$TMPDIR/out")" = "600000" ] || fail "1.6.2: 300 files lost lines"
+# Languages alternate on that one stream, and an unterminated string or comment
+# in one file does not reach into the next.
+printf 'x = "never closed\n' > "$TMPDIR/r162/open.py"
+printf 'fn a() {} /* never closed\n' > "$TMPDIR/r162/open.rs"
+printf 'fn main() { let s = "t"; }\n' > "$TMPDIR/r162/next.rs"
+want=$("$BIN" --color=always --style=no-changes "$TMPDIR/r162/next.rs")
+for f in open.py open.rs; do
+    out=$("$BIN" --color=always --style=no-changes "$TMPDIR/r162/$f" "$TMPDIR/r162/next.rs" | tail -n 1)
+    [ "$out" = "$want" ] || fail "1.6.2: $f changed how the file after it is coloured"
+done
+
+# sit answers "no edit script" for an unchanged file and for a file it could
+# not compare, and from 1.13.2 says which. Under --diff owl passes the reason
+# on; in the gutter there are no markers and no message. Through 1.6.1 only the
+# two oversized files had a reason: for the others `--diff` printed lines as
+# changed, or nothing. Links and unreadable files are further down.
+# no_answer DIR FILE WORDS WHAT
+no_answer() {
+    set +e
+    ( cd "$1" && exec "$BIN_ABS" --diff --paging=never "$2" ) > "$TMPDIR/out" 2>"$TMPDIR/err"
+    rc=$?
+    set -e
+    [ "$rc" = "0" ]        || fail "1.6.2: --diff, $4: exit $rc"
+    [ ! -s "$TMPDIR/out" ] || fail "1.6.2: --diff, $4: printed $(head -c 100 "$TMPDIR/out")"
+    [ "$(cat "$TMPDIR/err")" = "owl: $3 - no diff" ] \
+        || fail "1.6.2: --diff, $4: said '$(cat "$TMPDIR/err")', want '$3'"
+    ( cd "$1" && "$BIN_ABS" -n --color=never --style=changes --paging=never "$2" ) \
+        > "$TMPDIR/out" 2>"$TMPDIR/err" || fail "1.6.2: gutter, $4: non-zero exit"
+    n=$(count_marks "$TMPDIR/out")
+    [ "$n" = "0" ]         || fail "1.6.2: gutter, $4: $n marks"
+    [ ! -s "$TMPDIR/err" ] || fail "1.6.2: gutter, $4: said $(cat "$TMPDIR/err")"
+}
+# blob_path FILE: the path of the loose object HEAD keeps FILE in.
+blob_path() { h=$(sgit rev-parse "HEAD:$1") && echo ".git/objects/$(echo "$h" | cut -c1-2)/$(echo "$h" | cut -c3-)"; }
+if [ "$HAVE_GIT" = "1" ]; then
+    na="$TMPDIR/r162/na"
+    mkdir -p "$na"
+    (
+        cd "$na" || exit 1
+        sgit init -q . || exit 1
+        printf 'one\ntwo\nthree\n' > gone.txt
+        printf 'one\ntwo\nfour\n' > bad.txt
+        head -c 600000 /dev/zero | tr '\0' '\n' > shrunk.txt
+        line=$(head -c 1023 /dev/zero | tr '\0' 'w')
+        i=0; while [ $i -lt 9216 ]; do printf '%s\n' "$line"; i=$((i + 1)); done > wide.txt
+        printf 'one\ntwo\n' > grown.txt
+        printf 'one\ntwo\n' > fat.txt
+        i=0; while [ $i -lt 20000 ]; do echo "old $i"; i=$((i + 1)); done > all.txt
+        printf 'one\ntwo\n' > kept.dat
+        printf 'one\ntwo\n' > dos.txt
+        sgit add . && sgit commit -qm base || exit 1
+        p=$(blob_path gone.txt) && rm -f "$p" || exit 1
+        p=$(blob_path bad.txt) && chmod u+w "$p" && echo garbage > "$p" || exit 1
+        printf '*.dat filter=lfs\ndos.txt text eol=crlf\n' > .gitattributes
+        printf 'one\nTWO\nthree\n' > gone.txt
+        printf 'one\nTWO\nfour\n' > bad.txt
+        mv shrunk.txt grown.txt
+        mv wide.txt fat.txt
+        printf 'one\ntwo\n' > shrunk.txt
+        printf 'one\ntwo\n' > wide.txt
+        i=0; while [ $i -lt 20000 ]; do echo "new $i"; i=$((i + 1)); done > all.txt
+        printf 'one\nTWO\n' > kept.dat
+        printf 'one\r\ntwo\r\n' > dos.txt
+    ) || fail "could not build the no-answer git fixture"
+    no_answer "$na" gone.txt   "object missing from the repository"   "a missing object"
+    no_answer "$na" bad.txt    "damaged object in the repository"     "a damaged object"
+    no_answer "$na" shrunk.txt "version in HEAD too large to diff"    "600,000 lines in HEAD"
+    no_answer "$na" wide.txt   "version in HEAD too large to diff"    "9 MiB in HEAD"
+    no_answer "$na" grown.txt  "file too large to diff"               "600,000 lines in the file"
+    no_answer "$na" fat.txt    "file too large to diff"               "a 9 MiB file"
+    no_answer "$na" all.txt    "too many changes to diff"             "20,000 lines all changed"
+    no_answer "$na" kept.dat   ".gitattributes filter, ident or encoding" "a filtered file"
+    # A CRLF working copy of a file stored with LF is clean, as in git: no
+    # marks, and nothing to say. One changed line of it is one mark.
+    ( cd "$na" && "$BIN_ABS" --diff dos.txt ) > "$TMPDIR/out" 2>"$TMPDIR/err"
+    [ ! -s "$TMPDIR/out" ] || fail "1.6.2: a clean CRLF working copy showed changes"
+    [ ! -s "$TMPDIR/err" ] || fail "1.6.2: a clean CRLF working copy: $(cat "$TMPDIR/err")"
+    printf 'one\r\nTWO\r\n' > "$na/dos.txt"
+    ( cd "$na" && "$BIN_ABS" -n --color=never --style=changes dos.txt ) > "$TMPDIR/out" 2>/dev/null
+    n=$(count_marks "$TMPDIR/out")
+    [ "$n" = "1" ] || fail "1.6.2: one edit to a CRLF working copy: $n marks, want 1"
+    # A symlinked `.git` can be another repository's store. sit takes only a
+    # relative link that stays in the directory; for the rest there is no
+    # answer, where 1.6.1 followed the link and had one.
+    ln_words=".git, .sit or HEAD is a symlink"
+    for d in out abs in head; do
+        mkdir -p "$TMPDIR/r162/ln-$d"
+        (
+            cd "$TMPDIR/r162/ln-$d" || exit 1
+            sgit init -q . || exit 1
+            printf 'one\ntwo\n' > f.txt
+            sgit add . && sgit commit -qm base || exit 1
+            printf 'one\nTWO\n' > f.txt
+        ) || fail "could not build the linked git fixture ($d)"
+    done
+    mv "$TMPDIR/r162/ln-out/.git" "$TMPDIR/r162/ln-out.git"
+    ln -s ../ln-out.git "$TMPDIR/r162/ln-out/.git"
+    mv "$TMPDIR/r162/ln-abs/.git" "$TMPDIR/r162/ln-abs/store"
+    ln -s "$(cd "$TMPDIR/r162/ln-abs" && pwd)/store" "$TMPDIR/r162/ln-abs/.git"
+    mv "$TMPDIR/r162/ln-head/.git/HEAD" "$TMPDIR/r162/ln-head/.git/HEAD.real"
+    ln -s HEAD.real "$TMPDIR/r162/ln-head/.git/HEAD"
+    mv "$TMPDIR/r162/ln-in/.git" "$TMPDIR/r162/ln-in/store"
+    ln -s store "$TMPDIR/r162/ln-in/.git"
+    no_answer "$TMPDIR/r162/ln-out"  f.txt "$ln_words" "a .git linked out of its directory"
+    no_answer "$TMPDIR/r162/ln-abs"  f.txt "$ln_words" "a .git that is an absolute link"
+    no_answer "$TMPDIR/r162/ln-head" f.txt "$ln_words" "a linked HEAD"
+    out=$( cd "$TMPDIR/r162/ln-in" && "$BIN_ABS" --diff f.txt 2>&1 ) || fail "1.6.2: --diff, a .git linked inside its directory: non-zero exit"
+    [ "$out" = "TWO" ] || fail "1.6.2: --diff, a .git linked inside its directory: $out"
+    # A repository whose HEAD does not open. No link is to blame, even where
+    # there is one (ln-in). 1.6.1 printed nothing.
+    chmod 000 "$TMPDIR/r162/ln-in/store/HEAD"
+    if [ ! -r "$TMPDIR/r162/ln-in/store/HEAD" ]; then
+        no_answer "$TMPDIR/r162/ln-in" f.txt "repository cannot be read" "an unreadable HEAD behind a link"
+        rm "$TMPDIR/r162/ln-in/.git" && mv "$TMPDIR/r162/ln-in/store" "$TMPDIR/r162/ln-in/.git"
+        no_answer "$TMPDIR/r162/ln-in" f.txt "repository cannot be read" "an unreadable HEAD"
+    else
+        echo "smoke: NOTE — running as root; skipping the unreadable-HEAD gates" >&2
+    fi
+    # A FIFO in the place of `.sit/HEAD`, beside a linked `.git`: asking whether
+    # a HEAD opens must not open that one.
+    mkdir -p "$TMPDIR/r162/ln-out/.sit"
+    if [ "$HAVE_TIMEOUT" = "1" ] && mkfifo "$TMPDIR/r162/ln-out/.sit/HEAD" 2>/dev/null; then
+        out=$( cd "$TMPDIR/r162/ln-out" && timeout 20 "$BIN_ABS" --diff f.txt 2>&1 ) \
+            || fail "1.6.2: --diff, a FIFO for .sit/HEAD: non-zero exit (124 = blocked)"
+        [ "$out" = "owl: $ln_words - no diff" ] || fail "1.6.2: --diff, a FIFO for .sit/HEAD: $out"
+    fi
+    # What is left: "cannot be compared". A FIFO in the work tree, then a
+    # relative path in a directory whose own path is longer than getcwd's
+    # buffer. 1.6.1 printed nothing for either.
+    if [ "$HAVE_TIMEOUT" = "1" ] && mkfifo "$na/pipe" 2>/dev/null; then
+        for words in "owl: file cannot be compared - no diff" ""; do
+            mode=--diff; [ -n "$words" ] || mode=--style=changes
+            timeout 20 sh -c 'echo hi > "$1"' sh "$na/pipe" &
+            set +e
+            ( cd "$na" && timeout 20 "$BIN_ABS" -n --color=never "$mode" pipe ) > "$TMPDIR/out" 2>"$TMPDIR/err"
+            rc=$?
+            set -e
+            wait $! || true
+            [ "$rc" = "0" ] || fail "1.6.2: a FIFO in a work tree, $mode: exit $rc"
+            [ "$(cat "$TMPDIR/err")" = "$words" ] || fail "1.6.2: a FIFO in a work tree, $mode: said '$(cat "$TMPDIR/err")'"
+        done
+    else
+        echo "smoke: NOTE — timeout or mkfifo unavailable; skipping the work-tree FIFO gate" >&2
+    fi
+    mkdir -p "$TMPDIR/r162/deep"
+    (
+        cd "$TMPDIR/r162/deep" || exit 1
+        seg=$(head -c 250 /dev/zero | tr '\0' 'd')
+        i=0; while [ $i -lt 17 ]; do mkdir "$seg" && cd "$seg" 2>/dev/null || exit 1; i=$((i + 1)); done
+        echo x > f.txt
+        "$BIN_ABS" --diff f.txt
+    ) > "$TMPDIR/out" 2>"$TMPDIR/err" || fail "1.6.2: --diff in a directory with a 4,250-byte path: non-zero exit"
+    [ "$(cat "$TMPDIR/err")" = "owl: file cannot be compared - no diff" ] \
+        || fail "1.6.2: --diff in a directory with a 4,250-byte path: said '$(cat "$TMPDIR/err")'"
+    # HEAD's tree is one subtree, 100 x 100 x 100 times over: seven objects,
+    # 1.4 KB. Through 1.6.1 every entry was listed to find one path, and the
+    # view took 4.3 GB.
+    bomb="$TMPDIR/r162/bomb"
+    mkdir -p "$bomb"
+    (
+        cd "$bomb" || exit 1
+        sgit init -q . || exit 1
+        printf 'one\ntwo\n' > f.txt
+        b=$(sgit hash-object -w f.txt) || exit 1
+        t=$(printf '100644 blob %s\tleaf\n' "$b" | sgit mktree) || exit 1
+        for lvl in 1 2 3; do
+            t=$(i=0; while [ $i -lt 100 ]; do printf '040000 tree %s\td%d\n' "$t" "$i"; i=$((i + 1)); done \
+                | sgit mktree) || exit 1
+        done
+        t=$(printf '100644 blob %s\tf.txt\n040000 tree %s\tz\n' "$b" "$t" | sgit mktree) || exit 1
+        c=$(echo base | sgit commit-tree "$t") || exit 1
+        sgit update-ref HEAD "$c" || exit 1
+        printf 'one\nTWO\n' > f.txt
+    ) || fail "could not build the repeated-subtree git fixture"
+    set +e
+    ( cd "$bomb" && ulimit -v 131072 && exec "$BIN_ABS" --diff f.txt ) > "$TMPDIR/out" 2>"$TMPDIR/err"
+    rc=$?
+    set -e
+    [ "$rc" = "0" ] || fail "1.6.2: a HEAD tree of a million entries under a 128 MB cap: exit $rc"
+    [ "$(cat "$TMPDIR/out")" = "TWO" ] || fail "1.6.2: a HEAD tree of a million entries: the change is not shown"
+else
+    echo "smoke: NOTE — git not found; skipping the 1.6.2 no-answer gates" >&2
+fi
+
+# A file sit cannot read although owl did. Permissions cannot arrange that, a
+# descriptor limit can: with five, owl has the file open, sit holds its store's
+# lock, and nothing is left to read HEAD or the file with. With four, sit cannot
+# open HEAD to find the repository. 1.6.1 printed nothing for either.
+fdl="$TMPDIR/r162/fdlimit"
+mkdir -p "$fdl/.sit"
+echo 'ref: refs/heads/main' > "$fdl/.sit/HEAD"
+: > "$fdl/.sit/objects.flock"
+echo text > "$fdl/f.txt"
+for lim in 4 5; do
+    words="repository cannot be read"; [ $lim = 4 ] || words="file cannot be compared"
+    ( cd "$fdl" && ulimit -n $lim && exec "$BIN_ABS" --diff f.txt ) \
+        > "$TMPDIR/out" 2>"$TMPDIR/err" 3>&- 4>&- || fail "1.6.2: --diff with $lim descriptors: non-zero exit"
+    [ ! -s "$TMPDIR/out" ] || fail "1.6.2: --diff with $lim descriptors: printed $(cat "$TMPDIR/out")"
+    [ "$(cat "$TMPDIR/err")" = "owl: $words - no diff" ] \
+        || fail "1.6.2: --diff with $lim descriptors: said '$(cat "$TMPDIR/err")', want '$words'"
+done
+
+# A linked `.sit`, as for `.git` above.
+mkdir -p "$TMPDIR/r162/ln-sit"
+ln -s ../fdlimit/.sit "$TMPDIR/r162/ln-sit/.sit"
+echo text > "$TMPDIR/r162/ln-sit/f.txt"
+no_answer "$TMPDIR/r162/ln-sit" f.txt ".git, .sit or HEAD is a symlink" "a linked .sit"
+
+# A `.sit/` store that another process holds. Taking its lock needs only read
+# access, and through 1.6.1 owl then hung with nothing drawn. It waits a second
+# at most, once for the whole run, and draws the files without markers.
+if command -v flock >/dev/null 2>&1 && [ "$HAVE_TIMEOUT" = "1" ]; then
+    lk="$TMPDIR/r162/locked"
+    mkdir -p "$lk/.sit"
+    echo 'ref: refs/heads/main' > "$lk/.sit/HEAD"
+    : > "$lk/.sit/objects.flock"
+    for f in a b c d e; do echo "text $f" > "$lk/$f.txt"; done
+    flock -x "$lk/.sit/objects.flock" sleep 60 &
+    holder=$!
+    i=0
+    while flock -n -s "$lk/.sit/objects.flock" true && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    set +e
+    t0=$(date +%s)
+    ( cd "$lk" && timeout 20 "$BIN_ABS" --diff --paging=never a.txt b.txt c.txt d.txt e.txt ) \
+        > "$TMPDIR/out" 2>"$TMPDIR/err"
+    rc=$?
+    t1=$(date +%s)
+    ( cd "$lk" && timeout 20 "$BIN_ABS" -n --color=never --style=changes --paging=never a.txt ) \
+        > "$TMPDIR/out2" 2>/dev/null
+    rc2=$?
+    set -e
+    pkill -P "$holder" 2>/dev/null || true
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    [ "$rc" = "0" ]        || fail "1.6.2: --diff under a held store lock: exit $rc (124 = still waiting)"
+    [ $((t1 - t0)) -le 3 ] || fail "1.6.2: five files under a held store lock took $((t1 - t0)) s"
+    [ ! -s "$TMPDIR/out" ] || fail "1.6.2: --diff under a held store lock printed $(cat "$TMPDIR/out")"
+    n=$(grep -c "^owl: repository locked by another process - no diff$" "$TMPDIR/err" || true)
+    [ "$n" = "5" ] || fail "1.6.2: --diff under a held store lock: $n of 5 files named it: $(cat "$TMPDIR/err")"
+    [ "$rc2" = "0" ]       || fail "1.6.2: the gutter view under a held store lock: exit $rc2"
+    grep -q 'text a' "$TMPDIR/out2" || fail "1.6.2: the gutter view under a held store lock lost the file"
+    n=$(count_marks "$TMPDIR/out2")
+    [ "$n" = "0" ]         || fail "1.6.2: the gutter view under a held store lock: $n marks"
+else
+    echo "smoke: NOTE — flock or timeout unavailable; skipping the held-store-lock gate" >&2
 fi
 
 echo "smoke: OK ($v_long) — M0–M8 gates passing (security hardening FINDING-001…013 and the 2026-10-31 audit gates closed)"

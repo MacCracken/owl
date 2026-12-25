@@ -82,7 +82,7 @@ owl -A script.sh
 owl -p a.log b.log c.log | less
 
 # Use a different theme for the session
-OWL_THEME=high-contrast owl README.md
+owl --theme light README.md
 
 # List everything owl knows how to highlight
 owl --list-languages
@@ -106,7 +106,8 @@ owl --list-themes
 | `--language <lang>` | Force a language for highlighting |
 | `--tabs <n>` | Render tabs as N spaces (default 4, 0 keeps literal tabs) |
 | `--wrap <auto\|never\|character>` | Line wrapping behavior |
-| `--style <list>` | Fine-grained decoration control |
+| `--style <auto\|changes\|no-changes>` | Git gutter markers |
+| `--diff` | Show only the lines that changed since HEAD |
 | `-h`, `-V` | Help and version |
 
 Run `owl --help` for the full list.
@@ -115,27 +116,27 @@ Run `owl --help` for the full list.
 
 ## Configuration
 
-`owl` reads a config file at the platform config location (something like `~/.config/owl/config.toml` — check `owl --help` for the exact path on your system).
+`owl` reads `$OWL_CONFIG`, else `$XDG_CONFIG_HOME/owl/config.cyml`, else `~/.config/owl/config.cyml`: one `key = value` a line, no sections.
 
 Example config:
 
-```toml
-theme = "nocturne-dark"
-paging = "auto"
-tabs = 2
-wrap = "auto"
-
-[style]
-numbers = true
-header = true
-changes = true     # git gutter markers
 ```
+theme = dark
+paging = auto
+tabs = 2
+wrap = auto
+# git gutter markers: auto, changes, no-changes
+style = auto
+# show *.conf files as shell
+ext.conf = shell
+```
+
+A comment takes a line of its own.
 
 Precedence, lowest to highest: built-in defaults → config file → environment variables → command-line flags. Whatever you put on the command line always wins.
 
 ### Environment variables
 
-- `OWL_THEME` — default theme
 - `OWL_PAGER` — pager to use (overrides system default)
 - `OWL_CONFIG` — path to config file
 - `NO_COLOR` — set to anything to disable color everywhere
@@ -218,7 +219,7 @@ Broken pipes (`owl big.log \| head`) exit cleanly without noise.
 ## Troubleshooting
 
 **"Colors look wrong / ugly"**
-Try a different theme: `owl --list-themes`, then `OWL_THEME=<name>` or set it in your config.
+Try a different theme: `owl --list-themes`, then `--theme <name>`, or set `theme` in your config.
 
 **"No colors at all"**
 Check `$NO_COLOR` — if it's set, colors are disabled globally. Also confirm your terminal supports 256 colors or truecolor.
@@ -226,8 +227,14 @@ Check `$NO_COLOR` — if it's set, colors are disabled globally. Also confirm yo
 **"owl is slow on huge files"**
 Very large files may trigger a size-based fallback that disables highlighting. Use `-p` for raw speed, or pipe to a pager manually.
 
-**"It won't show my binary file"**
-By design. Use `-p` to force, or use a hex viewer — `owl` isn't one.
+**"It shows my binary file as hex"**
+By design: a file with a NUL byte near its start is shown as a hex dump, the same as `-x`. Use `-p` for the raw bytes.
+
+**"`--diff` shows nothing"**
+Usually nothing has changed. If `owl` could not compare the file, one line on stderr says why, such as `owl: file too large to diff - no diff`. Three cases print neither: a file that was emptied, which has no line left to show; standard input, which has no version in HEAD; and `style = no-changes`, which turns the markers off that `--diff` goes by.
+
+**"`--diff` shows the whole file"**
+`--diff` has no effect with `-x`, with `--format=ndjson`, with `-p` unless `--line-range` is given too, or on a binary file that is shown as hex. In any other case `owl` takes every line for new or changed. If they are not, two causes are known. Git gave the file CRLF line endings because of `core.autocrlf`, which `owl` does not read (it reads `.gitattributes`). Or `owl` cannot tell which commit HEAD is: it does not read git's reftable format, and a damaged or unreadable branch ref has the same effect.
 
 **"Line numbers are showing up when I pipe to another command"**
 Shouldn't happen. If it does, it's a bug — please report. As a workaround, `-p` or `--color never --no-number`.
@@ -236,7 +243,7 @@ Shouldn't happen. If it does, it's a bug — please report. As a workaround, `-p
 
 ## Reporting bugs
 
-File issues at `<repo url>`. Helpful things to include:
+File issues at <https://github.com/MacCracken/owl/issues>. Helpful things to include:
 - `owl --version`
 - Your OS and terminal emulator
 - A minimal file that triggers the issue, if possible
@@ -252,7 +259,7 @@ File issues at `<repo url>`. Helpful things to include:
 
 ## License
 
-<license to be chosen>
+GPL-3.0-only. See [LICENSE](LICENSE).
 
 ---
 

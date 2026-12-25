@@ -2,27 +2,26 @@
 #
 # ⚠ **NOT WIRED INTO THE BUILD.** `src/main.cyr` does not include this file
 # and `[deps].stdlib` does not carry the network modules it needs, so
-# nothing here is compiled today. It is complete and reviewable, and
-# enabling it is two changes: add `include "src/fetch.cyr"` to main.cyr's
-# chain, and add net/mmap/dynlib/fdlopen/tls/tls_native/ws/http/sandhi
-# (plus slice/fnptr/thread/sync) back to `[deps].stdlib`.
+# nothing here is compiled today. Enabling it is three changes: add
+# `include "src/fetch.cyr"` to main.cyr's chain, call it for an argument
+# that `fetch_is_url`, and add net/mmap/dynlib/fdlopen/tls/tls_native/ws/
+# http/sandhi (plus slice/fnptr/thread/sync) back to `[deps].stdlib`.
 #
-# Why it is parked, all three reasons independently sufficient:
+# Why it is parked, either reason sufficient:
 #
-#   1. **It cannot be verified here.** `sandhi_conn_open_fully_timed`
-#      returns 0 with `sandhi_conn_last_open_err() == SANDHI_CONN_OPEN_TIMEOUT`
-#      for EVERY target tried — a known-good local `python3 -m http.server`
-#      on 127.0.0.1, the same by hostname, and 127.0.0.1:22 — with the
-#      sandbox both on and off, while `curl` reaches the same server fine.
-#      That is a transport-level failure below owl. Shipping a network
-#      feature whose happy path has never once executed is not something a
-#      viewer should do.
-#   2. **It costs 521,352 bytes** (measured: 2,948,696 → 3,470,048 DCE).
-#      That gives back 81% of the 640 KB that adopting `dist/sit-read.cyr`
-#      just won, which is the other headline of this release.
-#   3. **It is new inbound network attack surface** — TLS, HTTP framing,
-#      server-controlled headers — landing one release after the 1.4.6
-#      audit. It deserves its own audit pass, not a ride-along.
+#   1. **It costs 521,352 bytes** (measured at 1.4.7: 2,948,696 →
+#      3,470,048 DCE), 81% of what adopting `dist/sit-read.cyr` won there.
+#      Not measured again since.
+#   2. **It is new inbound network attack surface** — TLS, HTTP framing,
+#      server-controlled headers. It deserves its own audit pass, not a
+#      ride-along.
+#
+# A third reason was given from 1.4.7 to 1.6.1: that sandhi's connect timed
+# out for every target. The fault was here. `sandhi_conn_open_fully_timed`
+# takes an IPv4 address, and `fetch_url` handed it the host's string pointer.
+# Since 1.6.2 `_fetch_addr` looks the address up, and a probe around this
+# file reads http:// from a loopback server by address and by name. https://
+# has not been run.
 #
 # Not tested either, and deliberately so: a test would have to include this
 # file, which drags in the sandhi symbols `fetch_url` references, which
@@ -142,6 +141,14 @@ fn _fetch_build_request(host, path) {
     return out;
 }
 
+# The IPv4 address of `host` in network byte order, or -1: a dotted literal
+# as it is, a name through sandhi's resolver (localhost, /etc/hosts, DNS).
+fn _fetch_addr(host) {
+    var a = sandhi_net_parse_ipv4(host);
+    if (a != 0 - 1) { return a; }
+    return sandhi_resolve_ipv4(host);
+}
+
 # Status code from "HTTP/1.1 200 OK". Returns 0 if the line is not a
 # status line we recognise — treated as a protocol error by the caller
 # rather than optimistically rendering whatever followed.
@@ -252,11 +259,14 @@ fn fetch_url(url) {
     var req = _fetch_build_request(host, path);
     if (req == 0) { _fetch_err(url, "out of memory"); return 0; }
 
-    var conn = sandhi_conn_open_fully_timed(host, port, use_tls, host,
+    var addr = _fetch_addr(host);
+    if (addr < 0) { _fetch_err(url, "cannot resolve host"); return 0; }
+
+    var conn = sandhi_conn_open_fully_timed(addr, port, use_tls, host,
                                             FETCH_CONNECT_MS, FETCH_IO_MS, FETCH_IO_MS);
     if (conn == 0) {
-        if (use_tls == 1) { _fetch_err(url, "connection failed (TLS handshake or DNS/connect)"); }
-        else              { _fetch_err(url, "connection failed (DNS or connect)"); }
+        if (use_tls == 1) { _fetch_err(url, "connection failed (connect or TLS handshake)"); }
+        else              { _fetch_err(url, "connection failed"); }
         return 0;
     }
 

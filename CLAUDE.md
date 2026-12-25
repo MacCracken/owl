@@ -40,7 +40,7 @@ Project was scaffolded with `cyrius init owl`. **Do not manually create project 
 cyrius deps                                         # populate lib/ from cyrius.cyml (mandatory after fresh checkout)
 cyrius build src/main.cyr build/owl                 # build
 cyrius test                                         # .tcyr unit tests
-sh scripts/smoke.sh                                 # behavioral gates
+bash scripts/smoke.sh                               # behavioral gates (bash, not sh)
 cyrius lint src/*.cyr                               # static checks
 CYRIUS_DCE=1 cyrius build src/main.cyr build/owl    # release parity (DCE)
 ```
@@ -50,14 +50,14 @@ CYRIUS_DCE=1 cyrius build src/main.cyr build/owl    # release parity (DCE)
 Module responsibilities (file list in `state.md`):
 
 - **`main.cyr`** — entry, CLI (parsed by cmdit since 1.6.0; owl keeps its own help, version, error wording and validators), render dispatch, TTY and mode resolution, the grammar registry bootstrap (user overlay, then vyakarana's embedded set). Owns global flag state; other modules read but do not set
-- **`lang.cyr`** — language routing: config `ext.` overrides, new-name user grammars, vyakarana's `detect_language_combined`, owl's small supplement, the opening sniff. No language table of its own (since 1.6.0)
+- **`lang.cyr`** — language routing: config `ext.` overrides, new-name user grammars, vyakarana's `detect_language_combined` (asked again with the extension in lower case when the path has no route), the opening sniff. No language table of its own (since 1.6.0)
 - **`theme.cyr`** — bundled themes (dark, light), 10-kind token palette, ANSI emission
 - **`pager.cyr`** — pager spawn (`OWL_PAGER` → `PAGER` → `less -RFX`), SIGPIPE handling
-- **`vcs.cyr`** — sit-backed VCS change markers for the gutter (since 1.4.0): `sit_repo_open` / `sit_diff_path` / `sit_repo_close` library calls, LCS edit-script → ADD/MOD/DEL mapping. All VCS-backend code confined here behind a stable five-fn interface (`vcs_compute_markers`, `vcs_mark_for_line`, `vcs_enabled`, `vcs_reset`, `set_style`) so a backend swap is a single-file rewrite
+- **`vcs.cyr`** — sit-backed VCS change markers for the gutter (since 1.4.0): `sit_repo_open` / `sit_diff_path` / `sit_repo_close` library calls, LCS edit-script → ADD/MOD/DEL mapping. A 0 from `sit_diff_path` is not always "unchanged": `sit_last_result` says which (since 1.6.2), and `_vcs_no_answer` turns it into the line `--diff` prints. All VCS-backend code confined here behind a stable five-fn interface (`vcs_compute_markers`, `vcs_mark_for_line`, `vcs_enabled`, `vcs_reset`, `set_style`) so a backend swap is a single-file rewrite
 - **`config.cyr`** — minimal `key = value` config parser; no stdlib `toml`/`cyml` dep
 - **`out.cyr`** — buffered stdout (since 1.5.3). Every rendered byte goes through `out_write` / `out_byte` / `out_write_sanitized`; `out_flush` loops on short writes and EINTR and ends owl with exit 3 on a write error (silently on EPIPE). Self-contained, like `escape.cyr`
 - **`escape.cyr`** — the file-origin terminal-escape classifier (split out of `main.cyr` at 1.4.7). Self-contained state machine over two globals so `tests/owl.fcyr` can include it directly; the caller decides *whether* to filter (`_strip_active()` in main.cyr), this decides *what a sequence is*. Audit FINDING-001/006/013 all live here — change it with the fuzz harness in hand
-- **`fetch.cyr`** — http/https remote fetch. **Not wired into the build** (see its header): complete but parked at 1.4.7 because the sandhi transport could not be verified, it costs ~521 KB of network stdlib, and it wants its own audit pass
+- **`fetch.cyr`** — http/https remote fetch. **Not wired into the build** (see its header): parked since 1.4.7 because it costs ~521 KB of network stdlib (measured then) and wants its own audit pass
 
 Include order in `main.cyr`: `lib/vyakarana.cyr` and `lib/cmdit.cyr` first, then `src/escape.cyr` and `src/out.cyr` (no owl deps; everything after them writes through `out_write`), then the rest of the owl modules. The bundled grammars are compiled in (vyakarana's embedded blobs, registered by `bootstrap_grammars()`); nothing is resolved from disk except the user overlay `$XDG_CONFIG_HOME/owl/grammars/` (else `~/.config/owl/grammars/`), which is registered first so it wins by name.
 
@@ -66,9 +66,9 @@ Include order in `main.cyr`: `lib/vyakarana.cyr` and `lib/cmdit.cyr` first, then
 - **Startup matters** — `owl --version` / `owl file.txt` must feel instant. Defer allocation and grammar bootstrap until the path needs it
 - **Plain mode is sacred** — `-p` must be byte-identical to `cat` for any input. No transforms, no decorations, no surprises. Tested by `scripts/smoke.sh`
 - **Color is triply-gated** — `g_want_color` resolves from (`-p` → off, `--color=always` → on, `NO_COLOR` env → off unless `always`, else TTY detection). Highlight path gates on `g_want_color` *not* `g_decorated` — piped output with `--color=always` still colors tokens even though header/gutter stay off
-- **Highlight ceiling** — `HIGHLIGHT_MAX` is one less than vyakarana's `VYK_STREAM_CAP` (a stream holding `len` bytes needs `len + n + 1`), and every `tokenize_stream_feed` result is checked: a refused feed is an overflow, never a silently short stream. Resident memory for a highlighted file is roughly 13× its size (the slurp buffer, the stream's own copy, the tokenbuf), not the 4× once claimed. Oversized files fall back to plain streaming (ndjson: a hard error). The slurp buffer, read buffers and tokenbuf are allocated once and reused across files; raising the cap needs a freeing allocator or vyakarana draining per chunk
+- **Highlight ceiling** — `HIGHLIGHT_MAX` is one less than vyakarana's `VYK_STREAM_CAP` (a stream holding `len` bytes needs `len + n + 1`), and every `tokenize_stream_feed` result is checked: a refused feed is an overflow, never a silently short stream. Resident memory for a highlighted file (the slurp buffer, the stream's own copy, the tokenbuf) goes by its tokens: about 8× its size for Cyrius source and 22× for dense JSON, measured on 4 MB files at 1.6.2. Oversized files fall back to plain streaming (ndjson: a hard error). The slurp buffer, read buffers, tokenbuf and token stream are allocated once and reused across files: `_hl_stream_for` resets the one stream (`tokenize_stream_reset`), and a `tokenize_stream_new` per file would leave each one on the never-freed heap. Raising the cap needs a freeing allocator or vyakarana draining per chunk
 - **`grammars/` is a reference copy, not runtime data** (since 1.6.0). The binary carries vyakarana's embedded grammars; `grammars/` is re-synced from the pinned vyakarana on every bump so smoke can check `--list-languages` and per-grammar reachability against it, and `docs/grammar-coverage.md` against it. Nothing installs it
-- **Routing is vyakarana's** — owl keeps no language table. A wrong or missing route is fixed in vyakarana (filed in vyakarana's `docs/development/issues/`). `_owl_supplement` in `lang.cyr` carries only routes owl had already shipped before 1.6.0, until vyakarana has them; never add a new row to it
+- **Routing is vyakarana's** — owl keeps no language table. A wrong or missing route is fixed in vyakarana (filed in vyakarana's `docs/development/issues/`), never with a row in owl. The supplement that carried 13 routes through 1.6.1 is gone
 - **A user grammar replacing a bundled one changes highlighting, not routing** — only a user grammar with a new name routes by its declarations, so the `.s` / `.asm` content votes survive an overlay
 - **`[deps].stdlib` is what owl REACHES** — since 1.4.7 owl consumes sit's read-only fold (`dist/sit-read.cyr`), not the full bundle. On a dep bump, start from the union of `dist/sit-read.deps` and `dist/vyakarana.deps` plus owl's own surface, then add back whatever the link reports undefined. Do NOT trust either list alone. Through cyrius 6.6.2 the sidecars under-reported sigil's crypto follow-throughs (`ct` / `keccak` / `bayan` / `random`). From 6.6.20 the folded modules include their own requires, so the link is clean without them. A clean link is necessary but not sufficient: also confirm the trimmed build compiles the same function set (the `unreachable fns` note) and that smoke passes
 - **The mouse wheel lives in the `LESS` owl supplies** (since 1.6.1, `_pager_wheel`) — only when `LESS` is unset, only for a command whose first word is `less`, and only after asking that less which flag it has. Prefer `--emouse=vscroll`: `--mouse` also means drag-to-scroll and right-click-jumps-to-mark. Never hand less a flag unprobed: an unknown option in `LESS` stops it at a "Press RETURN" prompt on every run. The probe ends in `exec` so less stays the process owl waits on; on a bash `/bin/sh` that is invisible at runtime (bash 5.1+ execs the last `-c` command itself), so smoke pins the word in the binary
@@ -83,7 +83,7 @@ Include order in `main.cyr`: `lib/vyakarana.cyr` and `lib/cmdit.cyr` first, then
 
 1. Pick the next item from `docs/development/roadmap.md`
 2. Implement + update `scripts/smoke.sh` with a behavioral gate for it
-3. `cyrius build` → `cyrius test` → `sh scripts/smoke.sh`
+3. `cyrius build` → `cyrius test` → `bash scripts/smoke.sh`
 4. Manual TTY check — features depending on TTY detection need a real terminal run (type checks can't catch ANSI regressions)
 5. Update `CHANGELOG.md`
 6. Update `docs/development/state.md` if version, binary size, deps, consumers, or security posture changed
@@ -125,17 +125,16 @@ Include order in `main.cyr`: `lib/vyakarana.cyr` and `lib/cmdit.cyr` first, then
 - On every pin bump, read cyrius `docs/development/ecosystem-migration.md` from the old pin up. For each entry that changes what *already-compiling* code computes, grep `src/` and `tests/` with strings and comments blanked, and prove the grep matches a planted positive — a green build does not cover these
 - `break` in `while` loops with `var` declarations is unreliable — use flag + `continue`
 - Build ANSI escapes via `store8(&buf + i, 0x1B)` (see `ansi_reset` in `src/theme.cyr`), not a `"\x1b…"` literal. Through cyrius 6.7.10 string literals did not parse `\x??` (the literal emitted the characters `\x1b`); 6.7.11+ does, but owl keeps the explicit form so escape bytes are made in one visible place
-- Test exit pattern: `syscall(60, assert_summary())`
+- Test exit pattern: `syscall(SYS_EXIT, assert_summary())`. A literal 60 is another call on agnos
 - All struct fields are 8-byte slots unless explicitly packed (vyakarana's 12-byte Token is the exception)
-- Max limits per compilation unit: 4,096 variables, 1,024 functions, 4,096 initialized globals
 - Counting rule: only a top-level `var NAME = <non-literal>;` (call / identifier / expression initializer) consumes an initialized-globals slot; a bare integer-literal init (`var x = 42;`) takes the static-init fast path and enum members are const-folded, so neither counts. See the cyrius guide's **Global Initializers** section (`docs/guides/cyrius-guide.md` in the cyrius repo)
 
 ## CI / Release
 
 - **Toolchain pin** — `cyrius.cyml [package].cyrius` is the only authority. **Never** create a `.cyrius-toolchain` file; it was retired in favor of the manifest pin across AGNOS
-- **Workflow layout** — `.github/workflows/` not yet established; packaging milestone adds CI + release automation
-- **Release artifacts** (planned): source tarball, bundled single-file `.cyr`, DCE binary, SHA256SUMS
-- **State sync** — when release automation lands, the post-hook bumps `docs/development/state.md`. Until then, update it by hand at every tag
+- **Workflow layout** — `.github/workflows/ci.yml` (build for host and agnos, lint, unit tests, smoke on the plain and DCE binaries, a source pattern scan, a version check) and `release.yml` (on a tag: the same checks, then the artifacts)
+- **Release artifacts**: a binary tarball (the DCE builds for host and agnos, README, LICENSE, CHANGELOG, VERSION), a source tarball, SHA256SUMS. The release text is the version's CHANGELOG section
+- **State sync** — nothing updates `docs/development/state.md`; do it by hand at every release
 
 ## Key References
 
@@ -148,7 +147,7 @@ Include order in `main.cyr`: `lib/vyakarana.cyr` and `lib/cmdit.cyr` first, then
 - `docs/development/state.md` — **live state snapshot**
 - `docs/audit/` — security audit reports
 - `docs/development/issues/README.md` — index of issues owl has filed upstream. The issue and its repro live in the **owning repo's** `docs/development/issues/`, filed there directly; owl keeps only the index row. Filing is the only write owl work makes to another repo (no source changes), and it is left uncommitted for the user
-- `../vyakarana/` — tokenizer source (owl's only non-stdlib dep)
+- `../vyakarana/` — tokenizer, grammar and routing source. The other two deps are `../sit/` (VCS markers) and `../cmdit/` (the command line)
 - `../vidya/content/lexing_and_parsing/` — reference corpus vyakarana grammars are tested against
 
 ## DO NOT
@@ -160,7 +159,7 @@ Include order in `main.cyr`: `lib/vyakarana.cyr` and `lib/cmdit.cyr` first, then
 - Do not inline volatile state (version, sizes, counts) in this file — that belongs in `docs/development/state.md`
 - Do not add Cyrius stdlib includes in individual src files — `main.cyr` owns the include chain
 - Do not hardcode toolchain versions outside `cyrius.cyml`
-- Do not bypass `cyrius build` with raw `cc5` invocations
+- Do not bypass `cyrius build` with raw `cycc` invocations
 - Do not weaken the default escape-stripping path — `-r` exists for opt-in passthrough
 
 ## .gitignore (Required)

@@ -15,6 +15,9 @@
 #   - sit_repo_open(root)       — open the repo at `root`, 1 / 0
 #   - sit_diff_path(repo, path) — HEAD-blob vs working-tree edit script,
 #                                 a vec of 32-byte annotated ops, or 0
+#   - sit_last_result()         — why the last sit_diff_path has no answer
+#   - sit_set_diff_limit(b, l)  — the largest file it takes on, either side
+#   - sit_set_store_wait(ms)    — how long it waits for a locked store
 #   - sit_repo_close(repo)      — release the handle
 #   - ann_kind / ann_new / ann_old — accessors on each annotated op
 #
@@ -54,12 +57,21 @@
 #   - No markers for: a symlink (the VCS tracks the link, owl shows the
 #     target), a non-regular file, a path inside the repo's own `.git/` or
 #     `.sit/`, a `..` that follows a symlinked directory (lexical `..` would
-#     name a different file than the kernel opened), or a working-tree file
-#     over VCS_MAX_BYTES / VCS_MAX_LINES (sit's memory is per line).
-#   - The HEAD-side blob is bounded only by sit (16 MiB inflate cap): owl
-#     cannot size it without reading the object. Upstream concern.
-#   - The diff is bounded by sit's LCS cap (16M cells); a file whose
-#     diff table exceeds that yields no markers (sit returns 0).
+#     name a different file than the kernel opened), or a file over
+#     VCS_MAX_BYTES / VCS_MAX_LINES in the working tree or in HEAD (sit's
+#     memory is per line). sit holds both sides to the limits.
+#   - sit returns 0 for an unchanged file and also when it has no answer:
+#     a side over the limits, an object it cannot read, a diff past its own
+#     budget, a file `.gitattributes` puts through a filter, a store another
+#     process holds. `_vcs_no_answer` tells them apart: `--diff` says which,
+#     the gutter shows no markers.
+#   - sit does not open a repository whose `.sit`, `.git` or HEAD is a symlink
+#     (1.13.1), but for a relative link that stays in its directory in one
+#     step, and a HEAD whose link text is a ref name. Android `repo`
+#     checkouts have a linked `.git`.
+#   - A HEAD that sit cannot resolve is still read as "no commit yet", with
+#     SIT_OK, so every line is an ADD: git's reftable format, a branch ref
+#     that is damaged or unreadable. That is sit's to repair.
 
 var VCS_MARK_NONE = 0;
 var VCS_MARK_ADD  = 1;
@@ -73,6 +85,10 @@ var g_vcs_flag = 0 - 1;
 # 0 means "no mark". Re-allocated per file; 0 when no file active.
 var g_vcs_marks    = 0;
 var g_vcs_mark_cap = 0;
+
+# 1 once sit has owl's limits. They are sit's globals, so once is enough,
+# and setting them again would undo the no-wait rule in _vcs_no_answer.
+var g_vcs_limits_set = 0;
 
 fn vcs_reset() {
     g_vcs_marks = 0;
@@ -119,21 +135,26 @@ fn _vcs_mark(line, kind) {
     return 0;
 }
 
-# Working-tree ceilings, checked BEFORE sit is asked for a diff (1.5.3).
-# sit's diff path costs ~95 B per line per side (split records, the edit
-# script, its annotations) on top of both whole-file buffers, so the old
-# backstop alone (16M lines, checked only on sit's answer) let a 16 MB file
-# of newlines with a 1-byte edit cost 2.5 GB to show five lines. Measured
-# peak RSS with both ceilings hit (8 MiB, 512 Ki lines, one edit): ~120 MB,
-# against ~13 MB for owl on a small file; ~160 MB at worst when the edit
-# script also fills sit's own 16M-cell Myers cap, which is size-independent.
-#   VCS_MAX_BYTES — bounds sit's two file buffers and owl's counting read.
+# The largest file that gets markers, either side. sit's diff path costs
+# ~95 B per line per side (split records, the edit script, its annotations)
+# on top of both whole-file buffers: unbounded, a 16 MB file of newlines with
+# a 1-byte edit cost 2.5 GB to show five lines (1.5.3 audit). sit holds both
+# sides to these since 1.6.2 (`sit_set_diff_limit`). Through 1.6.1 owl
+# counted the working-tree side's lines itself, and nothing bounded HEAD's.
+#   VCS_MAX_BYTES — bounds sit's two file buffers.
 #   VCS_MAX_LINES — bounds the per-line cost; also the FINDING-012 backstop
 #                   on the line numbers sit reports back (one marker byte
 #                   per line), since an honest answer cannot exceed it.
 # A file over either still renders; it just shows no change markers.
 var VCS_MAX_BYTES = 8388608;            # 8 MiB
 var VCS_MAX_LINES = 524288;             # 512 Ki lines
+
+# How long the first file waits for a `.sit/` store that another process holds
+# (`sit gc`, `sit fsck --prune`, or anyone who can read the lock file), in ms.
+# Nothing is drawn while owl waits, and sit's own default is 60 s. Once one
+# file has waited in vain, the rest of the run asks without waiting, so many
+# files cost one wait.
+var VCS_STORE_WAIT_MS = 1000;
 
 # First pass over the edit script: highest working-tree (new) line number
 # touched, so we size the marker array exactly. Keep and add ops carry a
@@ -454,71 +475,65 @@ fn _vcs_warn(msg) {
 # --- working-tree guards ---------------------------------------------------
 var VCS_WT_OK       = 0;
 var VCS_WT_SYMLINK  = 1;     # the path names a symlink
-var VCS_WT_TOOLARGE = 2;     # over VCS_MAX_BYTES or VCS_MAX_LINES
+var VCS_WT_TOOLARGE = 2;     # over VCS_MAX_BYTES
 var VCS_WT_OTHER    = 3;     # not a regular file, or unreadable
 
-var VCS_RDBUF_SIZE = 65536;
-var g_vcs_rdbuf = 0;         # lazily allocated once, reused per file
-
-# Lines in the regular file `apath`, by a bounded read: at most
-# VCS_MAX_BYTES + 1 bytes are read, and counting stops as soon as the total
-# passes VCS_MAX_LINES. An unterminated last line counts. Returns the count
-# (VCS_MAX_LINES + 1 when over either ceiling), or -1 on a read error.
-fn _vcs_count_lines(apath) {
-    if (g_vcs_rdbuf == 0) { g_vcs_rdbuf = alloc(VCS_RDBUF_SIZE); }
-    if (g_vcs_rdbuf == 0) { return 0 - 1; }
-    var fd = file_open(apath, O_RDONLY, 0);
-    if (fd < 0) { return 0 - 1; }
-    var total = 0;
-    var lines = 0;
-    var last = 10;
-    var err = 0;
-    var go = 1;
-    while (go == 1) {
-        var want = VCS_MAX_BYTES + 1 - total;
-        if (want > VCS_RDBUF_SIZE) { want = VCS_RDBUF_SIZE; }
-        var n = 0;
-        if (want > 0) { n = file_read(fd, g_vcs_rdbuf, want); }
-        if (n < 0) { err = 1; }
-        if (n <= 0) {
-            go = 0;
-        } else {
-            var i = 0;
-            while (i < n) {
-                if (load8(g_vcs_rdbuf + i) == 10) { lines = lines + 1; }
-                i = i + 1;
-            }
-            last = load8(g_vcs_rdbuf + n - 1);
-            total = total + n;
-            if (lines > VCS_MAX_LINES) { go = 0; }
-        }
-    }
-    file_close(fd);
-    if (err == 1) { return 0 - 1; }
-    if (total > VCS_MAX_BYTES) { return VCS_MAX_LINES + 1; }   # grew since the stat
-    if (last != 10) { lines = lines + 1; }
-    return lines;
-}
-
 # Is the working-tree file at ABSOLUTE `apath` (the same file sit will read)
-# one owl should diff? One lstat answers symlink / regular / size; only a
-# file large enough to break the line ceiling (more bytes than
-# VCS_MAX_LINES) pays for the counting read.
+# one owl should diff? One lstat answers symlink / regular / size. sit checks
+# the size too, and the line limit (`sit_set_diff_limit`); answering a large
+# file here saves opening the repository for it.
 fn _vcs_worktree_check(apath) {
     var st[256];
     if (_vcs_lstat(apath, &st) != 0) { return VCS_WT_OTHER; }
     var kind = load32(&st + STAT_MODE) & VCS_S_IFMT;
     # A tracked symlink is stored as its target TEXT; owl shows the target's
-    # CONTENT, and sit reads through the link — so every line read as changed.
+    # CONTENT, so sit's diff of the link says nothing about these lines.
     if (kind == VCS_S_IFLNK) { return VCS_WT_SYMLINK; }
     if (kind != VCS_S_IFREG) { return VCS_WT_OTHER; }
-    var size = load64(&st + STAT_SIZE);
-    if (size > VCS_MAX_BYTES) { return VCS_WT_TOOLARGE; }
-    if (size <= VCS_MAX_LINES) { return VCS_WT_OK; }     # can't hold more lines than bytes
-    var lines = _vcs_count_lines(apath);
-    if (lines < 0) { return VCS_WT_OTHER; }
-    if (lines > VCS_MAX_LINES) { return VCS_WT_TOOLARGE; }
+    if (load64(&st + STAT_SIZE) > VCS_MAX_BYTES) { return VCS_WT_TOOLARGE; }
     return VCS_WT_OK;
+}
+
+# 1 when sit can read a HEAD at `root`: one that is a regular file (stat first,
+# as in the walk: opening a FIFO blocks) and that opens.
+fn _vcs_head_opens(root) {
+    var rl = strlen(root);
+    var p = alloc(rl + 11);
+    if (p == 0) { return 0; }
+    memcpy(p, root, rl);
+    var i = 0;
+    while (i < 2) {
+        if (i == 0) { memcpy(p + rl, "/.sit/HEAD", 10); } else { memcpy(p + rl, "/.git/HEAD", 10); }
+        store8(p + rl + 10, 0);
+        if (_vcs_kind(p, 1) == VCS_S_IFREG) {
+            var fd = file_open(p, O_RDONLY, 0);
+            if (fd >= 0) { file_close(fd); return 1; }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# What `--diff` says when no better reason is known.
+var VCS_MSG_OTHER = "owl: file cannot be compared - no diff\n";
+
+# sit gave no edit script. Unchanged is an answer, and an empty `--diff` is
+# the truth; for every other reason `--diff` says why it is empty.
+fn _vcs_no_answer(why) {
+    if (why == SIT_OK) { return 0; }
+    var msg = VCS_MSG_OTHER;
+    if (why == SIT_BUSY) {
+        sit_set_store_wait(0);
+        msg = "owl: repository locked by another process - no diff\n";
+    }
+    if (why == SIT_WORK_TOO_BIG)   { msg = "owl: file too large to diff - no diff\n"; }
+    if (why == SIT_HEAD_TOO_BIG)   { msg = "owl: version in HEAD too large to diff - no diff\n"; }
+    if (why == SIT_HEAD_MISSING)   { msg = "owl: object missing from the repository - no diff\n"; }
+    if (why == SIT_HEAD_CORRUPT)   { msg = "owl: damaged object in the repository - no diff\n"; }
+    if (why == SIT_DIFF_TOO_BIG)   { msg = "owl: too many changes to diff - no diff\n"; }
+    if (why == SIT_NOT_COMPARABLE) { msg = "owl: .gitattributes filter, ident or encoding - no diff\n"; }
+    _vcs_warn(msg);
+    return 0;
 }
 
 # Public entry — populate per-line markers for `path`. Silent on any
@@ -537,7 +552,9 @@ fn vcs_compute_markers(path) {
     g_vcs_dotdot_link = 0;
     var abspath = _vcs_abspath(path);
     if (abspath == 0) {
-        if (g_vcs_dotdot_link == 1) { _vcs_warn("owl: path has '..' after a symlink - no diff\n"); }
+        var amsg = VCS_MSG_OTHER;
+        if (g_vcs_dotdot_link == 1) { amsg = "owl: path has '..' after a symlink - no diff\n"; }
+        _vcs_warn(amsg);
         return 0;
     }
     var root = _vcs_find_repo_root(abspath);
@@ -547,20 +564,32 @@ fn vcs_compute_markers(path) {
     if (rel == 0) { _vcs_warn_outside(); return 0; }
     # The repo's own `.git/` / `.sit/` is not part of its work tree.
     if (_vcs_rel_is_meta(rel) == 1) { _vcs_warn_outside(); return 0; }
-    # Bound what sit will be handed BEFORE it reads anything (see
-    # VCS_MAX_BYTES / VCS_MAX_LINES); also no symlinks, no special files.
+    # No symlinks, no special files, and nothing over the byte limit.
     var wt = _vcs_worktree_check(abspath);
     if (wt == VCS_WT_SYMLINK)  { _vcs_warn("owl: symlink - no diff\n"); return 0; }
     if (wt == VCS_WT_TOOLARGE) { _vcs_warn("owl: file too large to diff - no diff\n"); return 0; }
-    if (wt != VCS_WT_OK) { return 0; }
+    if (wt != VCS_WT_OK) { _vcs_warn(VCS_MSG_OTHER); return 0; }
     sit_set_repo_root(root);
     var repo = sit_repo_open(root);
-    if (repo == 0) { sit_set_repo_root(0); return 0; }
+    if (repo == 0) {
+        # The walk found a HEAD by stat(), so either sit could not open it (its
+        # permissions, no free descriptor), or sit refused a symlink.
+        sit_set_repo_root(0);
+        var rmsg = "owl: repository cannot be read - no diff\n";
+        if (_vcs_head_opens(root) == 1) { rmsg = "owl: .git, .sit or HEAD is a symlink - no diff\n"; }
+        _vcs_warn(rmsg);
+        return 0;
+    }
+    if (g_vcs_limits_set == 0) {
+        sit_set_diff_limit(VCS_MAX_BYTES, VCS_MAX_LINES);
+        sit_set_store_wait(VCS_STORE_WAIT_MS);
+        g_vcs_limits_set = 1;
+    }
     var ops = sit_diff_path(repo, rel);
+    var why = sit_last_result();
     sit_repo_close(repo);
     sit_set_repo_root(0);
-    # 0 means unchanged, absent from both sides, or diff-table overflow.
-    if (ops == 0) { return 0; }
+    if (ops == 0) { return _vcs_no_answer(why); }
 
     var max_line = _max_new_line(ops);
     if (max_line <= 0) { return 0; }
